@@ -315,11 +315,17 @@ function toStooqSymbol(symbol: string): { stooqSymbol: string; currency: string;
   if (symbol.endsWith('.DE')) {
     return { stooqSymbol: symbol.toLowerCase(), currency: 'EUR', tz: 'Europe/Berlin' };
   }
+  if (symbol.endsWith('.PA')) {
+    return { stooqSymbol: `${symbol.slice(0, -3).toLowerCase()}.fr`, currency: 'EUR', tz: 'Europe/Paris' };
+  }
   if (symbol.endsWith('.L')) {
     return { stooqSymbol: `${symbol.slice(0, -2).toLowerCase()}.uk`, currency: 'GBP', tz: 'Europe/London' };
   }
   if (symbol.endsWith('.TO')) {
     return { stooqSymbol: `${symbol.slice(0, -3).toLowerCase()}.ca`, currency: 'CAD', tz: 'America/Toronto' };
+  }
+  if (symbol.endsWith('.T')) {
+    return { stooqSymbol: `${symbol.slice(0, -2).toLowerCase()}.jp`, currency: 'JPY', tz: 'Asia/Tokyo' };
   }
   return null;
 }

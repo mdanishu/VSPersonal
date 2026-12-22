@@ -86,7 +86,7 @@ test('partial CSV import preserves deep dives, newer prices, and personal notes,
   assert.equal(next.data['SYNEU.DE'].currency, 'EUR');
 });
 
-test('offline HTML export enforces zero-network CSP and escapes HTML tags', () => {
+test('offline HTML export enforces zero-network CSP, escapes HTML tags, and embeds scorecards & scenarios', () => {
   const state = S.defaultState();
   state.lists[0].symbols = ['SYNA'];
   state.data.SYNA = {
@@ -94,12 +94,59 @@ test('offline HTML export enforces zero-network CSP and escapes HTML tags', () =
     currency: 'USD',
     price: 50,
     date: '2026-12-21',
-    note: '<script>alert("xss")</script>'
+    note: '<script>alert("xss")</script>',
+    customScenarios: [{ name: 'My Bull', revenueCagrPct: 16, exitNetMarginPct: 20, exitPe: 22, horizonYears: 4, targetPrice: 95, cagrPct: 17.4 }],
+    research: {
+      date: '2026-12-21',
+      scores: [['Moat', 8.5]],
+      scenarios: [['Base', 12, 0.2, 5.5, 18, 99]]
+    }
   };
   const html = S.buildOfflineHtmlExport(state, M);
   assert.match(html, /Content-Security-Policy" content="default-src 'none'/);
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /&lt;script&gt;alert/);
+  assert.match(html, /Imported Scorecard/);
+  assert.match(html, /Imported FY2030 Scenario Models/);
+  assert.match(html, /Personal Saved Scenarios/);
+});
+
+test('snapshot.json abbreviated format imports cleanly and v2 backup restores saved views & custom scenarios', () => {
+  const snap = {
+    asOf: '2026-12-21 market close',
+    stocks: [
+      { rk: 1, sym: 'SYNA', name: 'Synth Grid', theme: 'Grid', cur: 'USD', t20: 1, p: 100, ath: 140, pe: 18, pe5: 24, fpe: 15, rg: 18, eg: 22, fcf: 4.5, deb: 1.4, rsi: 39, m50: 104, m200: 99, rat: 8.5, flg: 'green', vrd: 'Strong', ta: 'Near 200D', bi: '$97-$100 (200D)', ba: 'n/a', rsk: 'Medium' },
+      { rk: 2, sym: 'OLD (SYNEU.DE)', name: 'Synth EU', theme: 'Power', cur: 'EUR', p: 42, ath: 55, rsi: 44, m50: 44, m200: 43, rat: 7.2, flg: 'yellow', vrd: 'Foreign', ta: 'Testing', bi: '€41-€42 (200D)', ba: 'n/a', rsk: 'Medium' }
+    ]
+  };
+  const merged = S.applyImportMerge(S.defaultState(), snap);
+  assert.equal(merged.preview.added, 2);
+  assert.equal(merged.state.data.SYNA.price, 100);
+  assert.equal(merged.state.data['SYNEU.DE'].historicalAlias, 'OLD');
+  assert.equal(merged.state.data['SYNEU.DE'].currency, 'EUR');
+
+  const backup = {
+    schemaVersion: 2,
+    lists: [{ name: 'Restored', symbols: ['SYNA'] }],
+    records: [
+      {
+        symbol: 'SYNA',
+        currency: 'USD',
+        price: 102,
+        date: '2026-12-22',
+        userEdits: { target: 95, earningsDate: '2027-01-28', customScenarios: [{ name: 'Base', targetPrice: 140 }] }
+      }
+    ],
+    savedViews: [{ name: 'Deep Value', view: 'Valuation', screen: 'All', sortCol: 'discount', sortDir: -1 }],
+    customColumns: { Overview: ['symbol', 'price', 'videnScore'] },
+    settings: { scoreWeights: { valuation: 30, quality: 20, growth: 20, technicals: 10, historicalDiscount: 10, conviction: 10 } }
+  };
+  const restored = S.applyImportMerge(merged.state, backup, { overwriteUserEdits: true });
+  assert.equal(restored.state.savedViews.length, 1);
+  assert.deepEqual(restored.state.customColumns.Overview, ['symbol', 'price', 'videnScore']);
+  assert.equal(restored.state.settings.scoreWeights.valuation, 30);
+  assert.equal(restored.state.data.SYNA.earningsDate, '2027-01-28');
+  assert.equal(restored.state.data.SYNA.customScenarios.length, 1);
 });
 
 test('synthetic demo payload populates multi-currency, unprofitable, and Growth-at-a-Discount fixtures', () => {

@@ -167,11 +167,27 @@ export async function fetchSymbolDaily(symbol, range = '2y', nowMs = Date.now())
   }
 
   // 2. Stooq fallback
-  const stooqSym = /^[A-Z0-9-]+$/.test(clean)
-    ? `${clean.toLowerCase()}.us`
-    : clean.endsWith('.DE')
-      ? clean.toLowerCase()
-      : null;
+  let stooqSym = null;
+  let stooqCcy = 'USD';
+  if (/^[A-Z0-9-]+$/.test(clean)) {
+    stooqSym = `${clean.toLowerCase()}.us`;
+    stooqCcy = 'USD';
+  } else if (clean.endsWith('.DE')) {
+    stooqSym = clean.toLowerCase();
+    stooqCcy = 'EUR';
+  } else if (clean.endsWith('.PA')) {
+    stooqSym = `${clean.slice(0, -3).toLowerCase()}.fr`;
+    stooqCcy = 'EUR';
+  } else if (clean.endsWith('.L')) {
+    stooqSym = `${clean.slice(0, -2).toLowerCase()}.uk`;
+    stooqCcy = 'GBP';
+  } else if (clean.endsWith('.TO')) {
+    stooqSym = `${clean.slice(0, -3).toLowerCase()}.ca`;
+    stooqCcy = 'CAD';
+  } else if (clean.endsWith('.T')) {
+    stooqSym = `${clean.slice(0, -2).toLowerCase()}.jp`;
+    stooqCcy = 'JPY';
+  }
   if (!stooqSym) throw new Error('Yahoo unavailable and Stooq suffix unsupported');
 
   const res = await safeFetch(`https://stooq.com/q/d/l/?s=${encodeURIComponent(stooqSym)}&i=d`);
@@ -202,7 +218,7 @@ export async function fetchSymbolDaily(symbol, range = '2y', nowMs = Date.now())
   if (!bars.length) throw new Error('No Stooq bars');
   return {
     symbol: clean,
-    currency: clean.endsWith('.DE') ? 'EUR' : 'USD',
+    currency: stooqCcy,
     provider: 'Stooq Daily CSV',
     bars,
     splits: [],

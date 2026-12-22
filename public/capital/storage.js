@@ -441,7 +441,108 @@
   // -------------------------------------------------------------------------
 
   const TECHNICAL_KEYS = ['low52', 'high52', 'price', 'previousClose', 'previousDate', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'macd', 'bollinger', 'relativeVolume', 'returns', 'windowMaxDrawdownPct'];
-  const METRIC_KEYS = ['pe', 'pe5', 'forward', 'peg', 'ps', 'ev', 'growth', 'epsGrowth', 'fcf', 'fcfDollar', 'debt', 'ebitda', 'margin', 'netMargin', 'roic', 'interestCoverage', 'marketCap', 'marketCapUsd', 'dilutedShares', 'cash', 'totalDebt', 'ttmEps', 'dividendYield', 'dilutionPct'];
+  const METRIC_KEYS = ['pe', 'pe5', 'forward', 'peg', 'ps', 'ev', 'growth', 'epsGrowth', 'fcf', 'fcfDollar', 'debt', 'ebitda', 'margin', 'netMargin', 'grossMargin', 'roic', 'interestCoverage', 'marketCap', 'marketCapUsd', 'dilutedShares', 'cash', 'totalDebt', 'ttmEps', 'dividendYield', 'dilutionPct', 'sector', 'industry', 'earningsDate'];
+
+  /**
+   * Normalizes abbreviated `snapshot.json` format (`{ asOf, stocks: [{ sym, p, ath, pe, ... }] }`)
+   * defined in the Field Guide into standard Viden Capital v2 import records.
+   */
+  function normalizeSnapshotJsonPayload(obj) {
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.stocks) || !obj.stocks.length) {
+      return null;
+    }
+    const isoMatch = String(obj.asOf || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    const marketDate = isoMatch ? isoMatch[1] : null;
+    const records = [];
+    const top20List = [];
+    const warnings = [];
+    const seen = new Set();
+
+    const numVal = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+    for (const s of obj.stocks) {
+      if (!s || !s.sym) continue;
+      let inst;
+      try {
+        inst = normalizeSymbol(s.sym);
+      } catch {
+        warnings.push('Skipped invalid ticker in snapshot.json: ' + String(s.sym));
+        continue;
+      }
+      if (seen.has(inst.symbol)) {
+        warnings.push('Duplicate symbol skipped in snapshot.json: ' + inst.symbol);
+        continue;
+      }
+      seen.add(inst.symbol);
+
+      const ccy = String(s.cur || 'USD').toUpperCase();
+      const rec = {
+        symbol: inst.symbol,
+        ...(inst.historicalAlias ? { historicalAlias: inst.historicalAlias } : {}),
+        currency: ccy,
+        date: marketDate,
+        asOf: marketDate,
+        priceSource: 'Snapshot JSON',
+        source: 'Snapshot JSON',
+        price: numVal(s.p),
+        ath: numVal(s.ath),
+        ...(numVal(s.ath) !== undefined ? { athDate: marketDate } : {}),
+        ...(typeof s.hs === 'string' && s.hs ? { historySince: s.hs } : {}),
+        pe: numVal(s.pe),
+        pe5: numVal(s.pe5),
+        forward: numVal(s.fpe),
+        peg: numVal(s.peg),
+        growth: numVal(s.rg),
+        epsGrowth: numVal(s.eg),
+        fcf: numVal(s.fcf),
+        debt: numVal(s.deb),
+        rsi: numVal(s.rsi),
+        ma50: numVal(s.m50),
+        ma200: numVal(s.m200),
+        provenance: {
+          price: { kind: 'reported', date: marketDate, source: 'Snapshot JSON' },
+          fundamentals: { kind: 'reported', date: marketDate, source: 'Snapshot JSON' },
+          estimates: { kind: 'estimated', date: marketDate, source: 'Snapshot JSON' }
+        },
+        research: {
+          date: marketDate,
+          base: numVal(s.p),
+          rank: numVal(s.rk),
+          ...(numVal(s.t20) !== undefined ? { top20: numVal(s.t20) } : {}),
+          name: typeof s.name === 'string' ? s.name : inst.symbol,
+          theme: typeof s.theme === 'string' ? s.theme : '',
+          currency: ccy,
+          rating: numVal(s.rat),
+          signal: typeof s.flg === 'string' ? s.flg : '',
+          verdict: typeof s.vrd === 'string' ? s.vrd : '',
+          assessment: typeof s.ta === 'string' ? s.ta : '',
+          initial: typeof s.bi === 'string' ? s.bi : 'n/a',
+          aggressive: typeof s.ba === 'string' ? s.ba : 'n/a',
+          risk: typeof s.rsk === 'string' ? s.rsk : '',
+          ...(inst.historicalAlias ? { historicalAlias: inst.historicalAlias } : {})
+        }
+      };
+      records.push(rec);
+      if (numVal(s.t20) !== undefined) {
+        top20List.push({ sym: inst.symbol, pos: numVal(s.t20) });
+      }
+    }
+
+    const lists = [{ name: 'Snapshot Watchlist', symbols: records.map((r) => r.symbol) }];
+    if (top20List.length) {
+      top20List.sort((a, b) => a.pos - b.pos);
+      lists.push({ name: 'Top Priorities', symbols: top20List.map((x) => x.sym) });
+    }
+
+    return {
+      schemaVersion: 2,
+      marketDate,
+      sourceLabel: 'Snapshot JSON (' + (obj.asOf || 'dated') + ')',
+      lists,
+      records,
+      warnings
+    };
+  }
 
   function mergeRecordInto(existing, incoming, options) {
     const opts = options || {};
@@ -476,10 +577,14 @@
         warnings.push(`${id}: Skipped price update because ISO market date is missing.`);
       } else if (!next.date || inDate >= next.date) {
         if (next.date && next.date !== inDate) {
-          // Preserve prior close for day-over-day comparison if incoming doesn't include it
+          // Preserve prior close only across distinct market dates
           if (next.price > 0 && incoming.previousClose === undefined) {
             next.previousClose = next.price;
             next.previousDate = next.date;
+          }
+          if (typeof next.lastComputedScore === 'number') {
+            next.previousVidenScore = next.lastComputedScore;
+            next.previousScoreDate = next.date;
           }
         }
         next.date = inDate;
@@ -488,16 +593,20 @@
           if (incoming[k] !== undefined && incoming[k] !== null) next[k] = incoming[k];
         }
         if (Array.isArray(incoming.series)) next.series = incoming.series.filter(Number.isFinite).slice(-252);
-        if (Array.isArray(incoming.ohlcv)) next.ohlcv = incoming.ohlcv.slice(-252);
+        if (Array.isArray(incoming.ohlcv)) next.ohlcv = incoming.ohlcv.slice(-260);
         priceUpdated = true;
       }
     }
 
-    // 2. Fundamentals / Metrics group — preserve newer complete data
+    // 2. Fundamentals / Metrics group — preserve newer complete data & track estimate shifts
     if (METRIC_KEYS.some((k) => incoming[k] !== undefined && incoming[k] !== null)) {
       if (!isIsoDate(inAsOf)) {
         warnings.push(`${id}: Skipped fundamentals update because asOf ISO date is missing.`);
       } else if (!next.asOf || inAsOf >= next.asOf) {
+        if (next.asOf && next.asOf !== inAsOf && typeof next.forward === 'number' && next.forward > 0 && typeof incoming.forward === 'number') {
+          next.previousForward = next.forward;
+          next.previousForwardDate = next.asOf;
+        }
         next.asOf = inAsOf;
         next.source = String(incoming.source || 'Import').slice(0, 80);
         for (const k of METRIC_KEYS) {
@@ -515,6 +624,9 @@
         next.athDate = inAthDate || next.athDate;
       }
     }
+    if (incoming.historySince && !next.historySince) {
+      next.historySince = incoming.historySince;
+    }
     if (next.ath && ((next.price > next.ath * 1.0001) || (next.high52 > next.ath * 1.0001))) {
       next.athInvalidatedReason = 'Observed price exceeded imported ATH; verify split-adjusted lifetime high.';
       delete next.ath;
@@ -525,12 +637,24 @@
       const prevRes = next.research || {};
       const inResDate = incoming.research.date || inDate || '';
       if (!prevRes.date || !inResDate || inResDate >= prevRes.date) {
+        if (
+          prevRes.date &&
+          inResDate &&
+          inResDate !== prevRes.date &&
+          typeof prevRes.rating === 'number' &&
+          typeof incoming.research.rating === 'number' &&
+          prevRes.rating !== incoming.research.rating
+        ) {
+          next.previousRating = prevRes.rating;
+          next.previousRatingDate = prevRes.date;
+        }
         next.research = {
           ...prevRes,
           ...incoming.research,
           // Never erase deep dives, scorecards, or scenarios on a partial CSV import!
           dive: incoming.research.dive || prevRes.dive,
           scores: incoming.research.scores || prevRes.scores,
+          scorecardSummary: incoming.research.scorecardSummary || prevRes.scorecardSummary,
           scenarios: incoming.research.scenarios || prevRes.scenarios,
           scenarioDetails: incoming.research.scenarioDetails || prevRes.scenarioDetails,
           detailDate: incoming.research.detailDate || (incoming.research.dive ? inResDate : prevRes.detailDate)
@@ -551,6 +675,7 @@
       tags: Array.isArray(prev.tags) ? prev.tags : [],
       pinned: Boolean(prev.pinned),
       personalConviction: prev.personalConviction !== undefined ? prev.personalConviction : null,
+      earningsDate: typeof prev.earningsDate === 'string' ? prev.earningsDate : '',
       customScenarios: prev.customScenarios || []
     };
 
@@ -560,6 +685,7 @@
       tags: incoming.tags,
       pinned: incoming.pinned,
       personalConviction: incoming.personalConviction,
+      earningsDate: incoming.earningsDate,
       customScenarios: incoming.customScenarios
     };
 
@@ -583,6 +709,9 @@
     if (typeof inEdits.personalConviction === 'number' && (!preserveUserEdits || mergedEdits.personalConviction == null)) {
       mergedEdits.personalConviction = inEdits.personalConviction;
     }
+    if (typeof inEdits.earningsDate === 'string' && isIsoDate(inEdits.earningsDate) && (!preserveUserEdits || !mergedEdits.earningsDate)) {
+      mergedEdits.earningsDate = inEdits.earningsDate;
+    }
     if (Array.isArray(inEdits.customScenarios) && inEdits.customScenarios.length) {
       mergedEdits.customScenarios = preserveUserEdits && mergedEdits.customScenarios?.length
         ? mergedEdits.customScenarios
@@ -596,6 +725,8 @@
     next.tags = mergedEdits.tags;
     next.pinned = mergedEdits.pinned;
     next.personalConviction = mergedEdits.personalConviction;
+    if (mergedEdits.earningsDate) next.earningsDate = mergedEdits.earningsDate;
+    next.customScenarios = mergedEdits.customScenarios || [];
 
     return {
       symbol: id,
@@ -608,7 +739,16 @@
     };
   }
 
-  function previewImportMerge(currentState, incomingObj, options) {
+  function unwrapIncomingPayload(incomingObj) {
+    if (incomingObj && typeof incomingObj === 'object' && !Array.isArray(incomingObj) && Array.isArray(incomingObj.stocks)) {
+      const normalized = normalizeSnapshotJsonPayload(incomingObj);
+      if (normalized) return normalized;
+    }
+    return incomingObj;
+  }
+
+  function previewImportMerge(currentState, rawIncomingObj, options) {
+    const incomingObj = unwrapIncomingPayload(rawIncomingObj);
     const records = Array.isArray(incomingObj)
       ? incomingObj
       : Array.isArray(incomingObj && incomingObj.records)
@@ -629,9 +769,11 @@
       deepDivesIncluded: 0,
       scenariosIncluded: 0,
       listsIncoming: Array.isArray(incomingObj && incomingObj.lists) ? incomingObj.lists.length : 0,
+      savedViewsIncoming: Array.isArray(incomingObj && incomingObj.savedViews) ? incomingObj.savedViews.length : 0,
       warnings: Array.isArray(incomingObj && incomingObj.warnings) ? incomingObj.warnings.slice(0, 20) : [],
       nextData: structuredCloneSafe(currentState.data),
-      importedSymbols: []
+      importedSymbols: [],
+      normalizedPayload: incomingObj
     };
 
     for (const rawRec of records) {
@@ -653,8 +795,9 @@
     return summary;
   }
 
-  function applyImportMerge(currentState, incomingObj, options) {
-    const preview = previewImportMerge(currentState, incomingObj, options);
+  function applyImportMerge(currentState, rawIncomingObj, options) {
+    const preview = previewImportMerge(currentState, rawIncomingObj, options);
+    const incomingObj = preview.normalizedPayload;
     const nextState = structuredCloneSafe(currentState);
     nextState.data = preview.nextData;
 
@@ -685,6 +828,28 @@
     } else {
       const cur = nextState.lists[nextState.activeListIndex];
       cur.symbols = Array.from(new Set([...cur.symbols, ...preview.importedSymbols]));
+    }
+
+    // Restore saved views, custom columns, and score/FX settings when restoring a Viden v2 backup
+    if (Array.isArray(incomingObj && incomingObj.savedViews) && incomingObj.savedViews.length) {
+      const existingNames = new Set((nextState.savedViews || []).map((v) => v.name));
+      for (const sv of incomingObj.savedViews) {
+        if (sv && sv.name && !existingNames.has(sv.name)) {
+          nextState.savedViews.push(sv);
+          existingNames.add(sv.name);
+        }
+      }
+    }
+    if (incomingObj && incomingObj.customColumns && typeof incomingObj.customColumns === 'object') {
+      nextState.customColumns = { ...(nextState.customColumns || {}), ...incomingObj.customColumns };
+    }
+    if (incomingObj && incomingObj.settings && typeof incomingObj.settings === 'object') {
+      if (incomingObj.settings.scoreWeights && typeof incomingObj.settings.scoreWeights === 'object') {
+        nextState.settings.scoreWeights = { ...nextState.settings.scoreWeights, ...incomingObj.settings.scoreWeights };
+      }
+      if (incomingObj.settings.fxRates && typeof incomingObj.settings.fxRates === 'object') {
+        nextState.settings.fxRates = { ...nextState.settings.fxRates, ...incomingObj.settings.fxRates };
+      }
     }
 
     nextState.lastSnapshotMeta = {
@@ -741,14 +906,39 @@
         const r = state.data[sym] || { symbol: sym };
         const q = r.research || {};
         const diveHtml = Array.isArray(q.dive) && q.dive.length
-          ? '<h4>Imported Deep Dive (' + escapeHtml(q.detailDate || q.date || '') + ')</h4>' +
+          ? '<h4>Imported Deep Dive (' + escapeHtml(q.detailDate || q.date || '') + ' · Imported Judgment)</h4>' +
             q.dive.map(([k, v]) => `<p><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</p>`).join('')
           : '';
+        const scoreHtml = Array.isArray(q.scores) && q.scores.length
+          ? '<h4>Imported Scorecard (1–10 Judgment Scale)</h4><div class="score-grid">' +
+            q.scores.map(([k, v]) => `<div><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}/10</strong></div>`).join('') +
+            '</div>'
+          : '';
+        const scenHtml = Array.isArray(q.scenarios) && q.scenarios.length
+          ? '<h4>Imported FY2030 Scenario Models</h4><table><thead><tr><th>Case</th><th>Rev ($B)</th><th>Net Margin</th><th>EPS</th><th>Exit P/E</th><th>Target</th></tr></thead><tbody>' +
+            q.scenarios
+              .map(
+                ([name, rev, margin, eps, pe, target]) =>
+                  `<tr><td>${escapeHtml(name)}</td><td>${rev != null ? Number(rev).toFixed(1) : '—'}</td><td>${margin != null ? (Number(margin) * 100).toFixed(1) + '%' : '—'}</td><td>${eps != null ? Number(eps).toFixed(2) : '—'}</td><td>${pe != null ? Number(pe).toFixed(1) + 'x' : '—'}</td><td>${target != null ? Number(target).toFixed(2) : '—'}</td></tr>`
+              )
+              .join('') +
+            '</tbody></table>'
+          : '';
+        const customScen = Array.isArray(r.customScenarios) && r.customScenarios.length
+          ? '<h4>Personal Saved Scenarios</h4><table><thead><tr><th>Case</th><th>Rev CAGR</th><th>Exit Margin</th><th>Exit P/E</th><th>Horizon</th><th>Target</th><th>CAGR</th></tr></thead><tbody>' +
+            r.customScenarios
+              .map(
+                (cs) =>
+                  `<tr><td>${escapeHtml(cs.name)}</td><td>${escapeHtml(cs.revenueCagrPct)}%</td><td>${escapeHtml(cs.exitNetMarginPct)}%</td><td>${escapeHtml(cs.exitPe)}x</td><td>${escapeHtml(cs.horizonYears)}y</td><td>${cs.targetPrice != null ? Number(cs.targetPrice).toFixed(2) : '—'}</td><td>${cs.cagrPct != null ? Number(cs.cagrPct).toFixed(1) + '%' : '—'}</td></tr>`
+              )
+              .join('') +
+            '</tbody></table>'
+          : '';
         const noteHtml = r.note ? `<p><strong>Personal Note:</strong> ${escapeHtml(r.note)}</p>` : '';
-        if (!diveHtml && !noteHtml && !q.verdict) return '';
+        if (!diveHtml && !scoreHtml && !scenHtml && !customScen && !noteHtml && !q.verdict) return '';
         return `<article class="card"><h3>${escapeHtml(sym)} — ${escapeHtml(q.name || sym)}</h3>
           <p class="meta">${escapeHtml([q.theme, q.signal, q.verdict, q.risk].filter(Boolean).join(' · '))}</p>
-          ${noteHtml}${diveHtml}</article>`;
+          ${noteHtml}${scoreHtml}${scenHtml}${customScen}${diveHtml}</article>`;
       })
       .filter(Boolean)
       .join('\n');
@@ -765,19 +955,22 @@ body{font:14px/1.55 system-ui,-apple-system,sans-serif;background:#f7f8f5;color:
 header{background:#0A192F;color:#fff;padding:20px 24px;border-radius:10px;margin-bottom:20px}
 header h1{font:600 22px Georgia,serif;margin:0 0 6px}
 header p{margin:0;color:#cbd8e6;font-size:13px}
-table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #d6dfdf;font-variant-numeric:tabular-nums;font-size:13px;margin-bottom:24px}
-th,td{padding:10px;border-bottom:1px solid #e4ebeb;text-align:right}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #d6dfdf;font-variant-numeric:tabular-nums;font-size:13px;margin-bottom:18px}
+th,td{padding:9px 10px;border-bottom:1px solid #e4ebeb;text-align:right}
 th:first-child,td:first-child{text-align:left}
 th{background:#edf2f2;color:#102338;font-size:12px}
 .card{background:#fff;border:1px solid #d6dfdf;border-radius:10px;padding:18px;margin-bottom:14px}
 .card h3{font:600 18px Georgia,serif;margin:0 0 6px;color:#0A192F}
+.card h4{font:600 14px Georgia,serif;margin:14px 0 6px;color:#12655d}
 .meta{color:#526477;font-size:13px;margin-top:0}
+.score-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px 14px;margin-bottom:10px;font-size:13px}
+.score-grid div{display:flex;justify-content:space-between;border-bottom:1px solid #edf2f2;padding:4px 0}
 </style>
 </head>
 <body>
 <header>
   <h1>Viden Capital — Private Offline Research Dossier</h1>
-  <p>Exported ${escapeHtml(exportedAt)} · ${symbols.length} instruments · 100% offline static file (Content-Security-Policy blocks all network requests).</p>
+  <p>Exported ${escapeHtml(exportedAt)} · ${symbols.length} instruments across ${state.lists.length} list(s) · 100% offline static file (Content-Security-Policy blocks all network requests).</p>
 </header>
 <table>
   <thead><tr><th>Symbol</th><th>CCY</th><th>Price</th><th>Off ATH</th><th>P/E</th><th>P/E Disc</th><th>Fwd P/E</th><th>RSI</th><th>Initial Zone</th><th>Target</th><th>Date</th></tr></thead>
@@ -838,8 +1031,9 @@ ${detailsHtml}
   function buildSyntheticDemoPayload() {
     const makeRec = (spec) => {
       const ohlcv = generateSyntheticOhlcv(spec.price, spec.historyDays || 252, spec.drift || 0.0004, spec.vol || 0.018, spec.seed);
-      // Force exact previous close so Morning Summary demonstrates real 1D moves & crossings
+      // Force exact previous close & distinct prior trading date so Morning Summary compares valid distinct snapshots
       if (spec.previousClose && ohlcv.length >= 2) {
+        ohlcv[ohlcv.length - 2][0] = '2026-12-18';
         ohlcv[ohlcv.length - 2][4] = spec.previousClose;
       }
       ohlcv[ohlcv.length - 1][0] = '2026-12-21';
@@ -848,6 +1042,7 @@ ${detailsHtml}
       return {
         ...spec,
         date: '2026-12-21',
+        previousDate: '2026-12-18',
         asOf: '2026-12-21',
         priceSource: 'Synthetic Demo Fixture',
         source: 'Synthetic Demo Fixture',
@@ -1169,6 +1364,7 @@ ${detailsHtml}
     getHistoryEntry,
     parseCsvRows,
     parseCsvToImportPayload,
+    normalizeSnapshotJsonPayload,
     mergeRecordInto,
     previewImportMerge,
     applyImportMerge,

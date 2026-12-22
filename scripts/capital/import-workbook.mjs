@@ -96,7 +96,40 @@ function parseSharedStrings(xml) {
   return out;
 }
 
-function parseSheetRows(xml, sharedStrings) {
+export function parsePercentStyleIndices(stylesXml) {
+  const percentStyleIndices = new Set();
+  if (!stylesXml) return percentStyleIndices;
+
+  // Built-in Excel percent format IDs (9 = "0%", 10 = "0.00%")
+  const percentFmtIds = new Set([9, 10]);
+  const numFmtRe = /<numFmt\b([^>]+)\/?>/g;
+  let nm;
+  while ((nm = numFmtRe.exec(stylesXml))) {
+    const attrs = nm[1];
+    const idMatch = attrs.match(/\bnumFmtId="(\d+)"/);
+    const codeMatch = attrs.match(/\bformatCode="([^"]+)"/);
+    if (idMatch && codeMatch && decodeXmlEntities(codeMatch[1]).includes('%')) {
+      percentFmtIds.add(Number(idMatch[1]));
+    }
+  }
+
+  const cellXfsMatch = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/);
+  if (cellXfsMatch) {
+    const xfRe = /<xf\b([^>]*?)(?:\/>|>[\s\S]*?<\/xf>)/g;
+    let xm;
+    let idx = 0;
+    while ((xm = xfRe.exec(cellXfsMatch[1]))) {
+      const idMatch = xm[1].match(/\bnumFmtId="(\d+)"/);
+      if (idMatch && percentFmtIds.has(Number(idMatch[1]))) {
+        percentStyleIndices.add(idx);
+      }
+      idx += 1;
+    }
+  }
+  return percentStyleIndices;
+}
+
+function parseSheetRows(xml, sharedStrings, percentStyleIndices = new Set()) {
   const rows = [];
   const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
   let rm;
@@ -113,6 +146,8 @@ function parseSheetRows(xml, sharedStrings) {
       const colIdx = colLettersToIndex(refMatch[1]);
       const typeMatch = attrs.match(/\bt="([^"]+)"/);
       const cellType = typeMatch ? typeMatch[1] : '';
+      const styleMatch = attrs.match(/\bs="(\d+)"/);
+      const styleIdx = styleMatch ? Number(styleMatch[1]) : -1;
 
       let val = '';
       if (cellType === 'inlineStr') {
@@ -125,6 +160,13 @@ function parseSheetRows(xml, sharedStrings) {
           const rawVal = decodeXmlEntities(vMatch[1]);
           if (cellType === 's') {
             val = sharedStrings[Number(rawVal)] ?? '';
+          } else if (
+            (!cellType || cellType === 'n') &&
+            percentStyleIndices.has(styleIdx) &&
+            Number.isFinite(Number(rawVal))
+          ) {
+            // Exact Excel percentage-formatted numeric cell: always scale decimal fraction * 100
+            val = `${Number((Number(rawVal) * 100).toFixed(4))}%`;
           } else {
             val = rawVal;
           }
@@ -150,6 +192,10 @@ export function readXlsxWorkbook(buffer) {
     ? parseSharedStrings(entries.get('xl/sharedStrings.xml').toString('utf8'))
     : [];
 
+  const percentStyleIndices = entries.has('xl/styles.xml')
+    ? parsePercentStyleIndices(entries.get('xl/styles.xml').toString('utf8'))
+    : new Set();
+
   const relMap = new Map();
   const relRe = /<Relationship\b([^>]+)\/?>/g;
   let relm;
@@ -170,7 +216,7 @@ export function readXlsxWorkbook(buffer) {
     const entryPath = target.startsWith('xl/') ? target : `xl/${target}`;
     const sheetBuf = entries.get(entryPath);
     if (!sheetBuf) continue;
-    sheets.set(name, parseSheetRows(sheetBuf.toString('utf8'), sharedStrings));
+    sheets.set(name, parseSheetRows(sheetBuf.toString('utf8'), sharedStrings, percentStyleIndices));
   }
   return sheets;
 }
@@ -221,7 +267,7 @@ export function parseNumber(raw, { isPercent = false } = {}) {
 
 export function parseIsoDate(raw) {
   const s = String(raw || '').trim();
-  const match = s.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  const match = s.match(/(?:^|[^\d])(\d{4}-\d{2}-\d{2})(?:[^\d]|$)/);
   if (match) return match[1];
   // Excel serial date fallback (days since 1899-12-30)
   if (/^\d{5}(\.\d+)?$/.test(s)) {
@@ -414,7 +460,44 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
   }
   validation.tabCounts['All Data'] = orderedSymbols.length;
 
-  // 3. Cross-check Entry Watchlist (explicit anchor labels split out)
+  // 3. Cross-check complementary tabs by normalized symbol (never row position)
+  const crossTabMismatches = [];
+  for (const tabName of ['Master Ranked', 'Financial Health', 'Technicals', 'Historical Valuation']) {
+    const tabRows = sheets.get(tabName) || [];
+    if (tabRows.length < 2) continue;
+    const tIdx = buildHeaderIndex(tabRows[0]);
+    let joined = 0;
+    for (const r of tabRows.slice(1)) {
+      const rawTicker = pickCell(r, tIdx, ['Ticker', 'Symbol']);
+      if (!rawTicker) continue;
+      let symbol;
+      try {
+        symbol = normalizeInstrument(rawTicker).symbol;
+      } catch {
+        continue;
+      }
+      const rec = recordsBySymbol.get(symbol);
+      if (!rec) continue;
+      joined += 1;
+
+      const tCcy = pickCell(r, tIdx, ['Currency']);
+      if (tCcy && tCcy.toUpperCase() !== rec.currency) {
+        validation.currencyMismatches.push({ symbol, allData: rec.currency, [tabName]: tCcy });
+      }
+      const tPrice = parseNumber(pickCell(r, tIdx, ['Price', 'Current Price']));
+      if (tPrice !== null && rec.price !== undefined && Math.abs(tPrice - rec.price) > 0.05) {
+        crossTabMismatches.push({ symbol, tab: tabName, field: 'price', allData: rec.price, tabVal: tPrice });
+      }
+      if (tabName === 'Historical Valuation') {
+        const hs = parseIsoDate(pickCell(r, tIdx, ['History Since']));
+        if (hs && !rec.historySince) rec.historySince = hs;
+      }
+    }
+    validation.tabCounts[tabName] = joined;
+  }
+  validation.crossTabMismatches = crossTabMismatches;
+
+  // 3b. Cross-check Entry Watchlist (explicit anchor labels split out)
   const entryRows = sheets.get('Entry Watchlist') || [];
   if (entryRows.length >= 2) {
     const eIdx = buildHeaderIndex(entryRows[0]);
@@ -470,7 +553,7 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
   }
   validation.tabCounts['Deep Dives'] = deepDiveCount;
 
-  // 5. Scorecards (tickers across columns!)
+  // 5. Scorecards (tickers across columns; separate summary rows from individual criteria)
   const scRows = sheets.get('Scorecards') || [];
   let scorecardCount = 0;
   if (scRows.length >= 2) {
@@ -482,14 +565,23 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
       const rec = recordsBySymbol.get(symbol);
       if (!rec) continue;
       const scores = [];
+      const summary = {};
       for (let r = 1; r < scRows.length; r += 1) {
         const crit = String(scRows[r][0] || '').trim();
         if (!crit || /^note:/i.test(crit)) continue;
         const val = parseNumber(scRows[r][c]);
-        if (val !== null) scores.push([crit, val]);
+        if (val === null) continue;
+        if (/^average of/i.test(crit)) {
+          summary.average = val;
+        } else if (/^conviction rating/i.test(crit)) {
+          summary.convictionRating = val;
+        } else {
+          scores.push([crit, val]);
+        }
       }
       if (scores.length) {
         rec.research.scores = scores;
+        if (Object.keys(summary).length) rec.research.scorecardSummary = summary;
         scorecardCount += 1;
       }
     }
@@ -500,7 +592,6 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
   const smRows = sheets.get('Scenario Models') || [];
   let scenarioCount = 0;
   if (smRows.length >= 3) {
-    // Locate actual header row containing "Ticker" and "Scenario"
     const headerRowIdx = smRows.findIndex(
       (row) => row.some((c) => /^ticker$/i.test(c)) && row.some((c) => /^scenario$/i.test(c))
     );
@@ -515,6 +606,7 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
         const rec = recordsBySymbol.get(symbol);
         if (!rec) continue;
 
+        const basePrice = parseNumber(pickCell(row, sIdx, ['Current Price', 'Base Price']));
         const rev = parseNumber(pickCell(row, sIdx, ['2030E Revenue ($B)', 'Revenue $B']));
         const marginPct = parseNumber(pickCell(row, sIdx, ['Net Margin %']), { isPercent: true });
         const marginFrac = marginPct !== null ? Number((marginPct / 100).toFixed(4)) : null;
@@ -523,6 +615,7 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
         const target = parseNumber(pickCell(row, sIdx, ['Target Price', 'Target']));
         const totalRet = parseNumber(pickCell(row, sIdx, ['Total Return %']), { isPercent: true });
         const cagr = parseNumber(pickCell(row, sIdx, ['4Y CAGR %', 'CAGR %']), { isPercent: true });
+        const val10k = parseNumber(pickCell(row, sIdx, ['$10,000 Value', '10000 Value']));
 
         rec.research.scenarios = rec.research.scenarios || [];
         // Keep exact legacy tuple format [case, revB, marginFraction, eps, exitPe, targetPrice] + extended metadata
@@ -530,6 +623,7 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
         rec.research.scenarioDetails = rec.research.scenarioDetails || [];
         rec.research.scenarioDetails.push({
           name: caseName,
+          basePrice,
           revenueB: rev,
           netMarginPct: marginPct,
           eps,
@@ -537,6 +631,7 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
           targetPrice: target,
           totalReturnPct: totalRet,
           cagrPct: cagr,
+          value10k: val10k,
           imported: true
         });
         scenarioCount += 1;
@@ -568,6 +663,147 @@ export function convertWorkbookToVidenImport(sheets, { listName = 'Imported Rese
   };
 }
 
+/**
+ * Optional market-only enrichment from local companion exports (`rh_raw.json` and/or `snapshot.json`).
+ * STRICT PRIVACY ALLOWLIST: ONLY public market metrics (52w range, market cap, diluted shares,
+ * dividend yield, sector/industry, non-interpolated daily OHLCV) are read. Any account, position,
+ * order, balance, or user-identity keys are ignored and never copied into output.
+ */
+export function enrichImportFromMarketFiles(result, { rhRaw = null, snapshot = null } = {}) {
+  const recMap = new Map(result.records.map((r) => [r.symbol, r]));
+  const enrichmentStats = {
+    rhFundamentalsJoined: 0,
+    rhDailyBarsJoined: 0,
+    snapshotCrossChecked: 0,
+    snapshotFieldDiffs: 0
+  };
+
+  if (rhRaw && typeof rhRaw === 'object') {
+    const fundList = Array.isArray(rhRaw?.fundamentals?.results) ? rhRaw.fundamentals.results : [];
+    for (const f of fundList) {
+      if (!f || typeof f.symbol !== 'string') continue;
+      const sym = f.symbol.trim().toUpperCase();
+      const rec = recMap.get(sym);
+      if (!rec) continue;
+      // Currency guard: rh_raw fundamentals are US-listed USD securities only
+      if (rec.currency && rec.currency !== 'USD') continue;
+
+      const low52 = parseNumber(f.low_52_weeks);
+      const high52 = parseNumber(f.high_52_weeks);
+      const mcap = parseNumber(f.market_cap);
+      const shares = parseNumber(f.shares_outstanding);
+      const divYield = parseNumber(f.dividend_yield);
+
+      if (low52 !== null && low52 > 0) rec.low52 = low52;
+      if (high52 !== null && high52 > 0) rec.high52 = high52;
+      if (mcap !== null && mcap > 0) {
+        rec.marketCap = Math.round(mcap);
+        rec.marketCapUsd = Math.round(mcap);
+      }
+      if (shares !== null && shares > 0) rec.dilutedShares = Math.round(shares);
+      if (divYield !== null && divYield >= 0 && divYield < 50) rec.dividendYield = divYield;
+      if (typeof f.sector === 'string' && f.sector.trim() && !rec.sector) rec.sector = f.sector.trim();
+      if (typeof f.industry === 'string' && f.industry.trim() && !rec.industry) rec.industry = f.industry.trim();
+
+      rec.provenance = {
+        ...(rec.provenance || {}),
+        marketFundamentals: {
+          kind: 'reported',
+          date: parseIsoDate(f.market_date) || result.marketDate,
+          source: 'Companion Market Snapshot (market-only allowlist)'
+        }
+      };
+      enrichmentStats.rhFundamentalsJoined += 1;
+    }
+
+    const dailyChunks = Array.isArray(rhRaw.daily) ? rhRaw.daily : [];
+    for (const chunk of dailyChunks) {
+      const items = Array.isArray(chunk?.results) ? chunk.results : [];
+      for (const item of items) {
+        if (!item || typeof item.symbol !== 'string' || !Array.isArray(item.bars)) continue;
+        const sym = item.symbol.trim().toUpperCase();
+        const rec = recMap.get(sym);
+        if (!rec || (rec.currency && rec.currency !== 'USD')) continue;
+
+        const cleanBars = [];
+        const rawBars = item.bars;
+        const nonInterp = rawBars.filter((b) => b && b.interpolated !== true);
+        const sourceBars = nonInterp.length >= 2 ? nonInterp : rawBars;
+
+        for (const b of sourceBars) {
+          const dt = parseIsoDate(b.begins_at);
+          const close = Number(b.close_price);
+          if (!dt || !Number.isFinite(close) || close <= 0) continue;
+          const open = Number(b.open_price);
+          let high = Number(b.high_price);
+          let low = Number(b.low_price);
+          const vol = Number(b.volume);
+          // Guard against single-bar data glitches (e.g., high > 25x close)
+          if (!Number.isFinite(high) || high <= 0 || high > close * 25) high = close;
+          if (!Number.isFinite(low) || low <= 0 || low < close / 25) low = close;
+          high = Math.max(high, close);
+          low = Math.min(low, close);
+          cleanBars.push([
+            dt,
+            Number.isFinite(open) && open > 0 ? Number(open.toFixed(4)) : null,
+            Number(high.toFixed(4)),
+            Number(low.toFixed(4)),
+            Number(close.toFixed(4)),
+            Number.isFinite(vol) && vol >= 0 ? Math.round(vol) : null
+          ]);
+        }
+
+        cleanBars.sort((a, b) => a[0].localeCompare(b[0]));
+        if (cleanBars.length >= 2) {
+          const tail = cleanBars.slice(-260);
+          rec.ohlcv = tail;
+          rec.series = tail.map((x) => x[4]).slice(-90);
+          const last = tail[tail.length - 1];
+          const prev = tail[tail.length - 2];
+          if (last[0] === rec.date && prev[0] !== last[0]) {
+            rec.previousClose = prev[4];
+            rec.previousDate = prev[0];
+          } else if (rec.date && last[0] < rec.date) {
+            rec.previousClose = last[4];
+            rec.previousDate = last[0];
+          }
+          enrichmentStats.rhDailyBarsJoined += 1;
+        }
+      }
+    }
+  }
+
+  if (snapshot && Array.isArray(snapshot.stocks)) {
+    for (const s of snapshot.stocks) {
+      if (!s || !s.sym) continue;
+      let sym;
+      try {
+        sym = normalizeInstrument(s.sym).symbol;
+      } catch {
+        continue;
+      }
+      const rec = recMap.get(sym);
+      if (!rec) continue;
+      enrichmentStats.snapshotCrossChecked += 1;
+      for (const [recKey, snapKey] of [
+        ['price', 'p'],
+        ['growth', 'rg'],
+        ['epsGrowth', 'eg'],
+        ['fcf', 'fcf']
+      ]) {
+        if (typeof rec[recKey] === 'number' && typeof s[snapKey] === 'number') {
+          if (Math.abs(rec[recKey] - s[snapKey]) > 0.25) {
+            enrichmentStats.snapshotFieldDiffs += 1;
+          }
+        }
+      }
+    }
+  }
+
+  result.validation.enrichment = enrichmentStats;
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // CLI entrypoint
 // ---------------------------------------------------------------------------
@@ -578,20 +814,30 @@ function parseArgs(argv) {
     if (k === '--in') args.inPath = argv[++i];
     else if (k === '--out') args.outPath = argv[++i];
     else if (k === '--list-name') args.listName = argv[++i];
+    else if (k === '--rh-raw') args.rhRawPath = argv[++i];
+    else if (k === '--snapshot') args.snapshotPath = argv[++i];
   }
   return args;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { inPath, outPath, listName } = parseArgs(process.argv.slice(2));
+  const { inPath, outPath, listName, rhRawPath, snapshotPath } = parseArgs(process.argv.slice(2));
   if (!inPath || !outPath) {
-    console.error('Usage: node scripts/capital/import-workbook.mjs --in <workbook.xlsx> --out <private-export.json> [--list-name "My Watchlist"]');
+    console.error(
+      'Usage: node scripts/capital/import-workbook.mjs --in <workbook.xlsx> --out <private-export.json> [--rh-raw <rh_raw.json>] [--snapshot <snapshot.json>] [--list-name "My Watchlist"]'
+    );
     process.exit(1);
   }
   const absIn = resolve(inPath);
   const absOut = resolve(outPath);
   const sheets = readXlsxWorkbook(readFileSync(absIn));
   const result = convertWorkbookToVidenImport(sheets, { listName: listName || 'Research Watchlist' });
+
+  const rhRaw = rhRawPath ? JSON.parse(readFileSync(resolve(rhRawPath), 'utf8')) : null;
+  const snapshot = snapshotPath ? JSON.parse(readFileSync(resolve(snapshotPath), 'utf8')) : null;
+  if (rhRaw || snapshot) {
+    enrichImportFromMarketFiles(result, { rhRaw, snapshot });
+  }
 
   mkdirSync(dirname(absOut), { recursive: true });
   const tmpOut = `${absOut}.tmp.${process.pid}`;
@@ -608,10 +854,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         recordCount: result.records.length,
         listCount: result.lists.length,
         tabCounts: result.validation.tabCounts,
+        crossTabMismatches: (result.validation.crossTabMismatches || []).length,
         duplicateSymbols: result.validation.duplicateSymbols.length,
         currencyMismatches: result.validation.currencyMismatches.length,
         invertedZones: result.validation.invertedZones.length,
         aliasMappingsCount: result.validation.aliasMappings.length,
+        enrichment: result.validation.enrichment || null,
         warningsCount: result.warnings.length
       },
       null,
