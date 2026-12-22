@@ -1,0 +1,566 @@
+/* global module */
+/**
+ * Viden Capital — Zero-Dependency Responsive SVG Charts
+ * Includes Drawdown Heatmap, Valuation Discount vs Growth Scatterplot,
+ * Historical Price + Moving Averages + Zones + Target, Historical P/E Bands,
+ * and U.S. Electricity Thesis 2030 Trajectory.
+ * Every chart exposes visible units, accessible ARIA labels, click drill-down,
+ * and text-table equivalents.
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  root.VidenCharts = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  'use strict';
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function svgEl(tag, attrs, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+      }
+    }
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  }
+
+  function make(tag, cls, text) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = String(text);
+    return el;
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. Interactive Drawdown Heatmap
+  // -------------------------------------------------------------------------
+  function renderDrawdownHeatmap(container, rows, onSelectSymbol) {
+    container.replaceChildren();
+    const valid = rows
+      .filter((r) => typeof r.off === 'number' && Number.isFinite(r.off))
+      .slice()
+      .sort((a, b) => a.off - b.off);
+
+    if (!valid.length) {
+      container.append(make('p', 'vc-muted', 'No verified ATH drawdowns available in this list yet.'));
+      return;
+    }
+
+    const grid = make('div', 'vc-heatmap-grid');
+    grid.setAttribute('role', 'list');
+    grid.setAttribute('aria-label', 'Drawdown off verified all-time high heatmap');
+
+    for (const r of valid) {
+      const dd = r.off; // <= 0
+      const severity = dd <= -40 ? 'deep' : dd <= -25 ? 'discount' : dd <= -10 ? 'moderate' : 'near';
+      const tile = make('button', `vc-heat-tile vc-heat-${severity}`);
+      tile.type = 'button';
+      tile.setAttribute('role', 'listitem');
+      tile.setAttribute(
+        'aria-label',
+        `${r.symbol}: ${dd.toFixed(1)}% off all-time high, price ${r.currency || 'USD'} ${r.price != null ? r.price.toFixed(2) : 'unknown'}`
+      );
+      tile.onclick = () => onSelectSymbol && onSelectSymbol(r.symbol);
+
+      const top = make('div', 'vc-heat-top');
+      top.append(make('strong', '', r.symbol));
+      top.append(make('span', 'vc-heat-ccy', r.currency || 'USD'));
+      const val = make('div', 'vc-heat-val', `${dd.toFixed(1)}%`);
+      const sub = make(
+        'div',
+        'vc-heat-sub',
+        `${r.price != null ? r.price.toFixed(2) : '—'} · ${r.discount != null ? 'P/E ' + (r.discount >= 0 ? '-' : '+') + Math.abs(r.discount).toFixed(0) + '%' : (r.theme || 'Research').slice(0, 18)}`
+      );
+      tile.append(top, val, sub);
+      grid.append(tile);
+    }
+
+    const legend = make(
+      'div',
+      'vc-chart-legend',
+      'Units: % off verified split-adjusted ATH (signed drawdown = price / ATH − 1). Deeper tiles indicate larger pullbacks; click any tile for company detail.'
+    );
+    container.append(grid, legend);
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Valuation Discount vs Earnings Growth Scatterplot
+  // -------------------------------------------------------------------------
+  function renderValuationScatter(container, rows, onSelectSymbol) {
+    container.replaceChildren();
+    const pts = rows.filter(
+      (r) =>
+        typeof r.epsGrowth === 'number' &&
+        Number.isFinite(r.epsGrowth) &&
+        typeof r.discount === 'number' &&
+        Number.isFinite(r.discount)
+    );
+
+    if (pts.length < 2) {
+      container.append(
+        make(
+          'p',
+          'vc-muted',
+          'Need at least 2 symbols with both EPS YoY growth (%) and positive P/E vs 5Y avg discount (%) to plot.'
+        )
+      );
+      return;
+    }
+
+    const W = 720;
+    const H = 340;
+    const pad = { top: 24, right: 28, bottom: 44, left: 56 };
+    const xs = pts.map((p) => Math.max(-50, Math.min(80, p.epsGrowth)));
+    const ys = pts.map((p) => Math.max(-60, Math.min(60, p.discount)));
+    const minX = Math.min(-10, Math.floor(Math.min(...xs) / 10) * 10);
+    const maxX = Math.max(30, Math.ceil(Math.max(...xs) / 10) * 10);
+    const minY = Math.min(-20, Math.floor(Math.min(...ys) / 10) * 10);
+    const maxY = Math.max(35, Math.ceil(Math.max(...ys) / 10) * 10);
+
+    const sx = (v) => pad.left + ((v - minX) / (maxX - minX || 1)) * (W - pad.left - pad.right);
+    const sy = (v) => H - pad.bottom - ((v - minY) / (maxY - minY || 1)) * (H - pad.top - pad.bottom);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'vc-svg-chart',
+      role: 'img',
+      'aria-label': 'Scatterplot of P/E discount versus 5-year average against EPS YoY growth'
+    });
+
+    // Sweet-spot quadrant shading (EPS Growth > 15%, P/E Discount > 20%)
+    const qx = sx(Math.min(maxX, 15));
+    const qy = sy(Math.min(maxY, 20));
+    if (maxX > 15 && maxY > 20) {
+      svg.append(
+        svgEl('rect', {
+          x: qx,
+          y: pad.top,
+          width: Math.max(0, W - pad.right - qx),
+          height: Math.max(0, qy - pad.top),
+          fill: 'rgba(18, 101, 93, 0.09)'
+        })
+      );
+      svg.append(
+        svgEl(
+          'text',
+          { x: W - pad.right - 8, y: pad.top + 16, 'text-anchor': 'end', class: 'vc-svg-quad-label' },
+          'Growth at a Discount (EPS > 15%, Disc > 20%)'
+        )
+      );
+    }
+
+    // Zero reference axes
+    if (minX <= 0 && maxX >= 0) {
+      svg.append(svgEl('line', { x1: sx(0), y1: pad.top, x2: sx(0), y2: H - pad.bottom, class: 'vc-svg-axis-zero' }));
+    }
+    if (minY <= 0 && maxY >= 0) {
+      svg.append(svgEl('line', { x1: pad.left, y1: sy(0), x2: W - pad.right, y2: sy(0), class: 'vc-svg-axis-zero' }));
+    }
+
+    // Outer frame
+    svg.append(
+      svgEl('rect', {
+        x: pad.left,
+        y: pad.top,
+        width: W - pad.left - pad.right,
+        height: H - pad.top - pad.bottom,
+        fill: 'none',
+        class: 'vc-svg-frame'
+      })
+    );
+
+    // Axis ticks
+    for (let i = 0; i <= 4; i += 1) {
+      const xv = minX + ((maxX - minX) * i) / 4;
+      const yv = minY + ((maxY - minY) * i) / 4;
+      svg.append(
+        svgEl('text', { x: sx(xv), y: H - pad.bottom + 18, 'text-anchor': 'middle', class: 'vc-svg-tick' }, `${Math.round(xv)}%`)
+      );
+      svg.append(
+        svgEl('text', { x: pad.left - 8, y: sy(yv) + 4, 'text-anchor': 'end', class: 'vc-svg-tick' }, `${Math.round(yv)}%`)
+      );
+    }
+
+    svg.append(
+      svgEl('text', { x: W / 2, y: H - 6, 'text-anchor': 'middle', class: 'vc-svg-axis-title' }, 'EPS Growth YoY (%)')
+    );
+    svg.append(
+      svgEl(
+        'text',
+        {
+          x: 16,
+          y: H / 2,
+          'text-anchor': 'middle',
+          transform: `rotate(-90 16 ${H / 2})`,
+          class: 'vc-svg-axis-title'
+        },
+        'P/E Discount vs 5Y Avg (%)'
+      )
+    );
+
+    // Points (with lightweight label collision avoidance)
+    const placedLabels = [];
+    for (const r of pts) {
+      const cx = sx(Math.max(minX, Math.min(maxX, r.epsGrowth)));
+      const cy = sy(Math.max(minY, Math.min(maxY, r.discount)));
+      const sweet = r.epsGrowth > 15 && r.discount > 20;
+      const g = svgEl('g', { class: 'vc-svg-dot-group', tabindex: '0', role: 'button' });
+      g.setAttribute('aria-label', `${r.symbol}: EPS growth ${r.epsGrowth}%, P/E discount ${r.discount}%`);
+      const circle = svgEl('circle', {
+        cx,
+        cy,
+        r: sweet ? 7 : 5.5,
+        fill: sweet ? '#12655d' : r.discount < 0 ? '#a14c17' : '#2c5282',
+        stroke: '#ffffff',
+        'stroke-width': 1.5
+      });
+      let ly = cy + 4;
+      let lx = cx + 9;
+      let anchor = 'start';
+      if (cx > W - pad.right - 70) {
+        lx = cx - 9;
+        anchor = 'end';
+      }
+      for (const prev of placedLabels) {
+        if (Math.abs(prev.x - lx) < 55 && Math.abs(prev.y - ly) < 13) {
+          ly = prev.y < cy ? cy + 16 : cy - 10;
+        }
+      }
+      placedLabels.push({ x: lx, y: ly });
+      const lbl = svgEl('text', { x: lx, y: ly, 'text-anchor': anchor, class: 'vc-svg-pt-label' }, r.symbol);
+      g.append(circle, lbl);
+      g.addEventListener('click', () => onSelectSymbol && onSelectSymbol(r.symbol));
+      g.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelectSymbol && onSelectSymbol(r.symbol);
+        }
+      });
+      svg.append(g);
+    }
+
+    container.append(svg);
+
+    // Accessible text-table equivalent
+    const det = make('details', 'vc-chart-table-wrap');
+    det.append(make('summary', '', `View accessible data table (${pts.length} plotted symbols)`));
+    const tbl = make('table', 'vc-mini-table');
+    tbl.innerHTML = '<thead><tr><th>Symbol</th><th>EPS YoY %</th><th>P/E Discount %</th><th>Price</th></tr></thead>';
+    const tb = document.createElement('tbody');
+    for (const r of pts) {
+      const tr = document.createElement('tr');
+      tr.append(
+        make('td', '', r.symbol),
+        make('td', '', r.epsGrowth.toFixed(1) + '%'),
+        make('td', '', r.discount.toFixed(1) + '%'),
+        make('td', '', (r.currency || 'USD') + ' ' + (r.price != null ? r.price.toFixed(2) : '—'))
+      );
+      tb.append(tr);
+    }
+    tbl.append(tb);
+    det.append(tbl);
+    container.append(det);
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. Historical Price + Moving Averages + Entry Zones + Target Line
+  // -------------------------------------------------------------------------
+  function renderPriceChart(container, record, zonesResult) {
+    container.replaceChildren();
+    const ohlcv = Array.isArray(record.ohlcv) && record.ohlcv.length >= 2
+      ? record.ohlcv
+      : Array.isArray(record.series) && record.series.length >= 2
+        ? record.series.map((c, idx) => [`#${idx + 1}`, c, c, c, c, null])
+        : [];
+
+    if (ohlcv.length < 2) {
+      container.append(
+        make('p', 'vc-muted', 'No daily close series loaded yet. Click "Refresh quote" (when online) to fetch 2-year history.')
+      );
+      return;
+    }
+
+    const closes = ohlcv.map((b) => b[4]);
+    const dates = ohlcv.map((b) => b[0]);
+    const W = 720;
+    const H = 260;
+    const pad = { top: 18, right: 64, bottom: 32, left: 16 };
+
+    const extraVals = [];
+    if (record.ma50 > 0) extraVals.push(record.ma50);
+    if (record.ma200 > 0) extraVals.push(record.ma200);
+    if (record.target > 0) extraVals.push(record.target);
+    if (zonesResult && zonesResult.zones) {
+      for (const z of zonesResult.zones) {
+        extraVals.push(z.low, z.high);
+      }
+    }
+    const allY = closes.concat(extraVals);
+    const minY = Math.min(...allY) * 0.96;
+    const maxY = Math.max(...allY) * 1.04;
+
+    const sx = (i) => pad.left + (i / (closes.length - 1)) * (W - pad.left - pad.right);
+    const sy = (v) => H - pad.bottom - ((v - minY) / (maxY - minY || 1)) * (H - pad.top - pad.bottom);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'vc-svg-chart',
+      role: 'img',
+      'aria-label': `Historical close chart for ${record.symbol} in ${record.currency || 'USD'}`
+    });
+
+    // Entry zone shading
+    if (zonesResult && zonesResult.zones) {
+      zonesResult.zones.forEach((z, idx) => {
+        const yTop = sy(z.high);
+        const yBot = sy(z.low);
+        svg.append(
+          svgEl('rect', {
+            x: pad.left,
+            y: yTop,
+            width: W - pad.left - pad.right,
+            height: Math.max(2, yBot - yTop),
+            fill: idx === 0 ? 'rgba(18, 101, 93, 0.14)' : 'rgba(197, 160, 89, 0.18)'
+          })
+        );
+      });
+    }
+
+    // Horizontal grid & price ticks on right axis
+    for (let i = 0; i <= 4; i += 1) {
+      const val = minY + ((maxY - minY) * i) / 4;
+      const y = sy(val);
+      svg.append(svgEl('line', { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: 'vc-svg-grid' }));
+      svg.append(svgEl('text', { x: W - pad.right + 6, y: y + 4, class: 'vc-svg-tick' }, val.toFixed(1)));
+    }
+
+    // Rolling SMA helper
+    const drawSma = (period, stroke) => {
+      if (closes.length < period) return;
+      const pts = [];
+      let sum = 0;
+      for (let i = 0; i < closes.length; i += 1) {
+        sum += closes[i];
+        if (i >= period) sum -= closes[i - period];
+        if (i >= period - 1) pts.push(`${sx(i).toFixed(1)},${sy(sum / period).toFixed(1)}`);
+      }
+      if (pts.length > 1) {
+        svg.append(
+          svgEl('polyline', {
+            points: pts.join(' '),
+            fill: 'none',
+            stroke,
+            'stroke-width': 1.5,
+            'stroke-dasharray': period === 200 ? '5,3' : ''
+          })
+        );
+      }
+    };
+    drawSma(50, '#C5A059');
+    drawSma(200, '#5a6e82');
+
+    // Target line
+    if (record.target > 0) {
+      const ty = sy(record.target);
+      svg.append(
+        svgEl('line', {
+          x1: pad.left,
+          y1: ty,
+          x2: W - pad.right,
+          y2: ty,
+          stroke: '#086c59',
+          'stroke-width': 1.5,
+          'stroke-dasharray': '3,3'
+        })
+      );
+      svg.append(
+        svgEl('text', { x: pad.left + 6, y: ty - 4, class: 'vc-svg-quad-label' }, `Target ${record.target.toFixed(2)}`)
+      );
+    }
+
+    // Price polyline
+    const pricePts = closes.map((c, i) => `${sx(i).toFixed(1)},${sy(c).toFixed(1)}`).join(' ');
+    svg.append(svgEl('polyline', { points: pricePts, fill: 'none', stroke: '#12655d', 'stroke-width': 2.4 }));
+
+    // X-axis date labels (start, mid, end)
+    [0, Math.floor((dates.length - 1) / 2), dates.length - 1].forEach((idx) => {
+      svg.append(
+        svgEl('text', { x: sx(idx), y: H - 10, 'text-anchor': idx === 0 ? 'start' : idx === dates.length - 1 ? 'end' : 'middle', class: 'vc-svg-tick' }, dates[idx])
+      );
+    });
+
+    const legend = make(
+      'div',
+      'vc-chart-legend',
+      `${closes.length} daily closes (${record.currency || 'USD'}) · Teal line: Close · Gold: SMA-50 · Slate dashed: SMA-200 · Shaded bands: Reference entry zones.`
+    );
+    container.append(svg, legend);
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Historical P/E Bands Chart (Point-in-Time Annual SEC Filing Aligned)
+  // -------------------------------------------------------------------------
+  function renderValuationBandsChart(container, peStats, currentPe, importedPe5) {
+    container.replaceChildren();
+    if (!peStats || !peStats.points || peStats.points.length < 2) {
+      container.append(
+        make(
+          'p',
+          'vc-muted',
+          (peStats && peStats.note) || 'Fetch SEC EDGAR facts and 5-year price history to calculate point-in-time historical P/E bands.'
+        )
+      );
+      return;
+    }
+
+    const pts = peStats.points;
+    const W = 680;
+    const H = 190;
+    const pad = { top: 18, right: 56, bottom: 30, left: 20 };
+    const maxY = Math.max(...pts.map((p) => p.pe), currentPe || 0, importedPe5 || 0) * 1.15;
+    const sy = (v) => H - pad.bottom - (v / (maxY || 1)) * (H - pad.top - pad.bottom);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'vc-svg-chart',
+      role: 'img',
+      'aria-label': 'Point-in-time annual P/E history compared to average'
+    });
+
+    const barSpace = (W - pad.left - pad.right) / pts.length;
+    pts.forEach((p, idx) => {
+      const bx = pad.left + idx * barSpace + barSpace * 0.2;
+      const bw = Math.max(18, barSpace * 0.6);
+      const by = sy(p.pe);
+      svg.append(
+        svgEl('rect', {
+          x: bx,
+          y: by,
+          width: bw,
+          height: Math.max(2, H - pad.bottom - by),
+          rx: 4,
+          fill: '#2c5282'
+        })
+      );
+      svg.append(
+        svgEl('text', { x: bx + bw / 2, y: by - 5, 'text-anchor': 'middle', class: 'vc-svg-tick' }, `${p.pe.toFixed(1)}x`)
+      );
+      svg.append(
+        svgEl('text', { x: bx + bw / 2, y: H - 10, 'text-anchor': 'middle', class: 'vc-svg-tick' }, `FY${p.fiscalYear}`)
+      );
+    });
+
+    if (peStats.averagePe > 0) {
+      const ay = sy(peStats.averagePe);
+      svg.append(svgEl('line', { x1: pad.left, y1: ay, x2: W - pad.right, y2: ay, stroke: '#C5A059', 'stroke-width': 2, 'stroke-dasharray': '4,3' }));
+      svg.append(svgEl('text', { x: W - pad.right + 4, y: ay + 4, class: 'vc-svg-tick' }, `Avg ${peStats.averagePe}x`));
+    }
+    if (currentPe > 0) {
+      const cy = sy(currentPe);
+      svg.append(svgEl('line', { x1: pad.left, y1: cy, x2: W - pad.right, y2: cy, stroke: '#12655d', 'stroke-width': 2 }));
+      svg.append(svgEl('text', { x: W - pad.right + 4, y: cy + 4, class: 'vc-svg-quad-label' }, `Now ${currentPe.toFixed(1)}x`));
+    }
+
+    container.append(
+      svg,
+      make('div', 'vc-chart-legend', `Recalculated (${peStats.note}). Distinct from imported 5Y avg P/E (${importedPe5 != null ? importedPe5 + 'x' : 'n/a'}).`)
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. U.S. Electricity Thesis 2030 Trajectory Chart (TWh Generation ONLY)
+  // -------------------------------------------------------------------------
+  function renderThesisChart(container, annualSeries, trajectory) {
+    container.replaceChildren();
+    const W = 720;
+    const H = 260;
+    const pad = { top: 24, right: 32, bottom: 38, left: 64 };
+
+    const years = Array.from(
+      new Set([
+        ...annualSeries.map((a) => a.year),
+        ...trajectory.projection.map((p) => p.year)
+      ])
+    ).sort((a, b) => a - b);
+
+    const maxTWh = Math.max(
+      ...annualSeries.map((a) => a.generationTWh),
+      ...trajectory.projection.map((p) => p.requiredTWh)
+    ) * 1.08;
+    const minTWh = 3500;
+
+    const sx = (yr) => pad.left + ((yr - years[0]) / (years[years.length - 1] - years[0] || 1)) * (W - pad.left - pad.right);
+    const sy = (v) => H - pad.bottom - ((v - minTWh) / (maxTWh - minTWh || 1)) * (H - pad.top - pad.bottom);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'vc-svg-chart',
+      role: 'img',
+      'aria-label': `U.S. annual electricity generation in TWh versus ${trajectory.pathLabel}`
+    });
+
+    for (let i = 0; i <= 4; i += 1) {
+      const val = minTWh + ((maxTWh - minTWh) * i) / 4;
+      const y = sy(val);
+      svg.append(svgEl('line', { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: 'vc-svg-grid' }));
+      svg.append(svgEl('text', { x: pad.left - 8, y: y + 4, 'text-anchor': 'end', class: 'vc-svg-tick' }, `${Math.round(val).toLocaleString()} TWh`));
+    }
+
+    // Required trajectory dashed line
+    const reqPts = trajectory.projection.map((p) => `${sx(p.year).toFixed(1)},${sy(p.requiredTWh).toFixed(1)}`).join(' ');
+    svg.append(svgEl('polyline', { points: reqPts, fill: 'none', stroke: '#C5A059', 'stroke-width': 2.4, 'stroke-dasharray': '6,4' }));
+
+    // Observed actual/estimated series solid line + dots
+    const obsPts = annualSeries.map((a) => `${sx(a.year).toFixed(1)},${sy(a.generationTWh).toFixed(1)}`).join(' ');
+    svg.append(svgEl('polyline', { points: obsPts, fill: 'none', stroke: '#12655d', 'stroke-width': 2.8 }));
+
+    for (const a of annualSeries) {
+      svg.append(
+        svgEl('circle', {
+          cx: sx(a.year),
+          cy: sy(a.generationTWh),
+          r: 4,
+          fill: a.status === 'reported' ? '#12655d' : '#ffffff',
+          stroke: '#12655d',
+          'stroke-width': 2
+        })
+      );
+    }
+
+    // 2030 target endpoint label
+    const lastP = trajectory.projection[trajectory.projection.length - 1];
+    svg.append(
+      svgEl(
+        'text',
+        { x: sx(lastP.year) - 4, y: sy(lastP.requiredTWh) - 8, 'text-anchor': 'end', class: 'vc-svg-quad-label' },
+        `2030 Path: ${lastP.requiredTWh.toLocaleString()} TWh (${trajectory.cagrPct}% CAGR)`
+      )
+    );
+
+    years.forEach((yr, idx) => {
+      if (idx % 2 === 0 || idx === years.length - 1) {
+        svg.append(svgEl('text', { x: sx(yr), y: H - 12, 'text-anchor': 'middle', class: 'vc-svg-tick' }, String(yr)));
+      }
+    });
+
+    const legend = make(
+      'div',
+      'vc-chart-legend',
+      'Units: Annual U.S. utility-scale net generation in TWh (strictly separated from installed GW and battery GWh below). Solid teal = EIA observed; dashed gold = selected 2030 path.'
+    );
+    container.append(svg, legend);
+  }
+
+  return {
+    renderDrawdownHeatmap,
+    renderValuationScatter,
+    renderPriceChart,
+    renderValuationBandsChart,
+    renderThesisChart
+  };
+});

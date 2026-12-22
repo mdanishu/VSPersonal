@@ -1,0 +1,2206 @@
+/* global VidenMath, VidenThesis, VidenStorage, VidenCharts */
+(function () {
+  'use strict';
+
+  const M = window.VidenMath;
+  const T = window.VidenThesis;
+  const S = window.VidenStorage;
+  const C = window.VidenCharts;
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = String(text);
+    return n;
+  };
+
+  // -------------------------------------------------------------------------
+  // State & Undo Stack
+  // -------------------------------------------------------------------------
+  const boot = S.loadAndMigrateState();
+  let state = boot.state;
+  const undoStack = [];
+  let activeView = 'Overview';
+  let activeScreen = 'All';
+  let sortCol = 'rank';
+  let sortDir = 1;
+  let searchText = '';
+  let activeTag = '';
+  let compareSymbols = [];
+  let thesisData = T.DEFAULT_EIA_DATA;
+  let thesisPathId = 'ai-electrification';
+  let thesisCustomCagr = null;
+  let isRefreshing = false;
+  let activeDetailSymbol = null;
+
+  const VIEWS = {
+    Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
+    Valuation: ['symbol', 'currency', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'ps', 'ev', 'asOf'],
+    'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'asOf', 'source'],
+    Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma200', 'gap', 'relVol', 'date'],
+    'Entry Levels': ['symbol', 'currency', 'price', 'initial', 'aggressive', 'liveZone', 'target', 'distance', 'risk', 'researchDate'],
+    Research: ['symbol', 'rating', 'videnScore', 'signal', 'verdict', 'assessment', 'theme', 'researchDate'],
+    Compare: [],
+    Visuals: [],
+    'Electricity Thesis': []
+  };
+
+  const COL_META = {
+    symbol: { title: 'Symbol', type: 'symbol' },
+    rank: { title: 'Rank', type: 'int' },
+    currency: { title: 'CCY', type: 'text' },
+    price: { title: 'Price', type: 'num' },
+    dayMove: { title: '1D %', type: 'signedPct' },
+    ath: { title: 'ATH', type: 'num' },
+    off: { title: 'Off ATH', type: 'signedPct' },
+    upside: { title: 'To ATH', type: 'pct' },
+    pe: { title: 'P/E', type: 'x' },
+    pe5: { title: '5Y P/E', type: 'x' },
+    discount: { title: 'P/E Disc', type: 'signedPct' },
+    forward: { title: 'Fwd P/E', type: 'x' },
+    peg: { title: 'PEG', type: 'num' },
+    ps: { title: 'P/S', type: 'x' },
+    ev: { title: 'EV/EBITDA', type: 'x' },
+    growth: { title: 'Rev YoY', type: 'signedPct' },
+    epsGrowth: { title: 'EPS YoY', type: 'signedPct' },
+    margin: { title: 'Op Margin', type: 'pct' },
+    roic: { title: 'ROIC', type: 'pct' },
+    fcf: { title: 'FCF Yield', type: 'pct' },
+    debt: { title: 'Debt/EBITDA', type: 'x' },
+    interestCoverage: { title: 'Int Cov', type: 'x' },
+    low52: { title: '52w Low', type: 'num' },
+    high52: { title: '52w High', type: 'num' },
+    rsi: { title: 'RSI-14', type: 'num1' },
+    ma20: { title: 'SMA 20', type: 'num' },
+    ma50: { title: 'SMA 50', type: 'num' },
+    ma200: { title: 'SMA 200', type: 'num' },
+    gap: { title: 'vs 200D', type: 'signedPct' },
+    relVol: { title: 'Rel Vol', type: 'x' },
+    initial: { title: 'Initial (Snap)', type: 'text' },
+    aggressive: { title: 'Aggressive (Snap)', type: 'text' },
+    liveZone: { title: 'Recalc Zone', type: 'text' },
+    target: { title: 'Target', type: 'num' },
+    distance: { title: 'vs Target', type: 'signedPct' },
+    risk: { title: 'Risk', type: 'text' },
+    rating: { title: 'Snap /10', type: 'num1' },
+    videnScore: { title: 'Score /100', type: 'score' },
+    signal: { title: 'Signal (Snap)', type: 'text' },
+    verdict: { title: 'Health (Snap)', type: 'text' },
+    assessment: { title: 'Trend (Snap)', type: 'text' },
+    theme: { title: 'Theme', type: 'text' },
+    date: { title: 'Price Date', type: 'text' },
+    asOf: { title: 'Metrics Date', type: 'text' },
+    researchDate: { title: 'Research Date', type: 'text' },
+    source: { title: 'Source', type: 'text' }
+  };
+
+  function currentList() {
+    return state.lists[state.activeListIndex] || state.lists[0];
+  }
+
+  function pushUndo(label) {
+    undoStack.push({ label, snapshot: JSON.stringify(state) });
+    if (undoStack.length > 20) undoStack.shift();
+    $('undoBtn').disabled = undoStack.length === 0;
+  }
+
+  function setStatus(msg) {
+    $('statusBar').textContent = msg || '';
+  }
+
+  function persist(msg) {
+    const res = S.saveState(state);
+    if (!res.ok) setStatus(res.reason);
+    else if (msg) setStatus(msg);
+    applyThemeAndOfflineUi();
+    renderAll();
+  }
+
+  // -------------------------------------------------------------------------
+  // Enriched Row Derivation (Pure, No Side Effects)
+  // -------------------------------------------------------------------------
+  function buildRow(sym) {
+    const raw = state.data[sym] || { symbol: sym };
+    const q = raw.research || {};
+    const r = {
+      symbol: sym,
+      ...raw,
+      name: q.name || raw.entityName || sym,
+      rank: q.rank ?? null,
+      theme: q.theme || '',
+      rating: q.rating ?? null,
+      signal: q.signal || '',
+      verdict: q.verdict || '',
+      assessment: q.assessment || '',
+      initial: q.initial || '',
+      aggressive: q.aggressive || '',
+      risk: q.risk || '',
+      researchDate: q.date || '',
+      currency: raw.currency || q.currency || 'USD'
+    };
+
+    const athCheck = M.validateAth(r.ath, r.price, r.high52);
+    r.validAth = athCheck.validAth;
+    r.athInvalidated = athCheck.invalidated;
+    r.off = M.signedDrawdownPct(r.price, r.validAth);
+    r.upside = M.recoveryUpsidePct(r.price, r.validAth);
+    r.discount = M.peDiscountPct(r.pe, r.pe5);
+    r.gap = r.price > 0 && r.ma200 > 0 ? Number(((r.price / r.ma200 - 1) * 100).toFixed(2)) : null;
+    r.distance = r.price > 0 && r.target > 0 ? Number(((r.price / r.target - 1) * 100).toFixed(2)) : null;
+    r.dayMove = r.price > 0 && r.previousClose > 0 ? Number(((r.price / r.previousClose - 1) * 100).toFixed(2)) : null;
+    r.relVol = r.relativeVolume ?? null;
+
+    r.zonesInfo = M.computeReferenceZones(r);
+    r.liveZone = r.zonesInfo.initial
+      ? `${r.zonesInfo.initial.label}: ${r.zonesInfo.initial.low.toFixed(2)}–${r.zonesInfo.initial.high.toFixed(2)}`
+      : '—';
+
+    r.scoreInfo = M.computeVidenScore(r, state.settings.scoreWeights);
+    r.videnScore = r.scoreInfo.score;
+    r.gadInfo = M.evaluateGrowthAtDiscount(r, state.settings.fxRates);
+    r.moveInfo = M.explainMoveAndValuation(r);
+    r.crossings = M.detectZoneCrossings(r);
+    return r;
+  }
+
+  function isStaleDate(isoDate, maxDays = 10) {
+    if (!isoDate || !S.isIsoDate(isoDate)) return true;
+    const diff = (Date.now() - Date.parse(isoDate)) / 86400000;
+    return diff > maxDays;
+  }
+
+  // -------------------------------------------------------------------------
+  // Deduplicated In-App Alerts
+  // -------------------------------------------------------------------------
+  function refreshAlerts(rows) {
+    const existingKeys = new Set(state.alerts.map((a) => a.key));
+    let added = 0;
+    for (const r of rows) {
+      const dt = r.date || 'nodate';
+      for (const cr of r.crossings) {
+        const key = `zone:${r.symbol}:${cr.kind}:${dt}`;
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          state.alerts.unshift({
+            key,
+            date: dt,
+            symbol: r.symbol,
+            severity: 'good',
+            title: `${r.symbol} · ${cr.summary}`,
+            read: false
+          });
+          added += 1;
+        }
+      }
+      if (r.moveInfo.estimateSignal === 'deteriorating') {
+        const key = `est:${r.symbol}:${r.asOf || dt}`;
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          state.alerts.unshift({
+            key,
+            date: r.asOf || dt,
+            symbol: r.symbol,
+            severity: 'warn',
+            title: `${r.symbol} · Forward P/E (${r.forward}x) > Trailing (${r.pe}x)`,
+            read: false
+          });
+          added += 1;
+        }
+      }
+    }
+    if (state.alerts.length > 60) state.alerts = state.alerts.slice(0, 60);
+    if (added > 0) S.saveState(state);
+    const unread = state.alerts.filter((a) => !a.read).length;
+    $('alertsCount').textContent = String(unread);
+    $('alertsCount').className = unread > 0 ? 'vc-badge vc-badge-warn' : 'vc-badge';
+  }
+
+  // -------------------------------------------------------------------------
+  // Screens
+  // -------------------------------------------------------------------------
+  const SCREENS = {
+    All: () => true,
+    'Growth at a Discount': (r) => r.gadInfo.passed,
+    'In Initial Zone': (r) => {
+      const snap = M.parseZoneText(r.initial);
+      if (snap && r.price > 0 && r.price >= snap.low && r.price <= snap.high) return true;
+      return Boolean(r.zonesInfo.initial && r.zonesInfo.initial.inZone);
+    },
+    'At / Below Target': (r) => r.distance !== null && r.distance <= 0,
+    'Below 200D': (r) => r.gap !== null && r.gap < 0,
+    '≥25% Off ATH': (r) => r.off !== null && r.off <= -25,
+    'P/E Disc ≥20%': (r) => r.discount !== null && r.discount >= 20,
+    'Deep Dives': (r) => Boolean(r.research && Array.isArray(r.research.dive) && r.research.dive.length),
+    Pinned: (r) => Boolean(r.pinned)
+  };
+
+  function getFilteredRows() {
+    const syms = currentList().symbols || [];
+    const q = searchText.trim().toUpperCase();
+    return syms
+      .map(buildRow)
+      .filter((r) => {
+        if (activeTag && !(Array.isArray(r.tags) && r.tags.includes(activeTag))) return false;
+        if (q) {
+          const hay = [r.symbol, r.name, r.theme, r.historicalAlias, ...(r.tags || [])].join(' ').toUpperCase();
+          if (!hay.includes(q)) return false;
+        }
+        const fn = SCREENS[activeScreen] || SCREENS.All;
+        return fn(r);
+      });
+  }
+
+  // -------------------------------------------------------------------------
+  // Formatting Helpers
+  // -------------------------------------------------------------------------
+  function formatCell(val, type, row) {
+    if (val === null || val === undefined || val === '') return '—';
+    if (type === 'int') return typeof val === 'number' ? String(Math.round(val)) : String(val);
+    if (type === 'num') return typeof val === 'number' ? val.toFixed(2) : String(val);
+    if (type === 'num1') return typeof val === 'number' ? val.toFixed(1) : String(val);
+    if (type === 'x') return typeof val === 'number' ? val.toFixed(1) + 'x' : String(val);
+    if (type === 'pct') return typeof val === 'number' ? val.toFixed(1) + '%' : String(val);
+    if (type === 'signedPct') return typeof val === 'number' ? (val > 0 ? '+' : '') + val.toFixed(1) + '%' : String(val);
+    if (type === 'score') {
+      if (row && row.scoreInfo && row.scoreInfo.withheld) return `— (${row.scoreInfo.coveragePct}%)`;
+      return typeof val === 'number' ? val.toFixed(0) : '—';
+    }
+    return String(val);
+  }
+
+  function cellTone(col, val) {
+    if (typeof val !== 'number') return '';
+    if (col === 'dayMove') return val > 0 ? 'vc-num-good' : val < 0 ? 'vc-num-bad' : '';
+    if (col === 'discount') return val >= 20 ? 'vc-num-good' : val <= -15 ? 'vc-num-warn' : '';
+    if (col === 'distance') return val <= 0 ? 'vc-num-good' : '';
+    if (col === 'off') return val <= -25 ? 'vc-num-warn' : '';
+    if (col === 'rsi') return val < 35 ? 'vc-num-good' : val > 70 ? 'vc-num-warn' : '';
+    if (col === 'videnScore') return val >= 70 ? 'vc-num-good' : val < 45 ? 'vc-num-warn' : '';
+    return '';
+  }
+
+  // -------------------------------------------------------------------------
+  // Render: Morning Summary (Answers all 4 daily questions in <1 min)
+  // -------------------------------------------------------------------------
+  function renderMorningSummary(allRows) {
+    const kpiBox = $('morningKpis');
+    const hiBox = $('morningHighlights');
+    kpiBox.replaceChildren();
+    hiBox.replaceChildren();
+
+    const priced = allRows.filter((r) => r.price > 0);
+    const dates = Array.from(new Set(priced.map((r) => r.date).filter(Boolean))).sort();
+    const latestClose = dates.length ? dates[dates.length - 1] : 'No closes yet';
+    const staleFundamentals = allRows.filter((r) => r.asOf && isStaleDate(r.asOf, 45)).length;
+    const inZoneCount = allRows.filter((r) => SCREENS['In Initial Zone'](r)).length;
+    const targetHitCount = allRows.filter((r) => r.distance !== null && r.distance <= 0).length;
+    const gadCount = allRows.filter((r) => r.gadInfo.passed).length;
+    const deterioratingCount = allRows.filter((r) => r.moveInfo.estimateSignal === 'deteriorating').length;
+
+    const kpis = [
+      {
+        label: '1 · Latest Close & Coverage',
+        value: latestClose,
+        sub: `${priced.length}/${allRows.length} priced · ${staleFundamentals} stale fundamentals`
+      },
+      {
+        label: '2 · Price Zones & Targets',
+        value: `${inZoneCount} in zone`,
+        sub: `${targetHitCount} at/below personal target · ${allRows.reduce((s, r) => s + r.crossings.length, 0)} new crossing(s)`
+      },
+      {
+        label: '3 · Valuation & Estimates',
+        value: `${gadCount} screen pass`,
+        sub: `Growth at Discount · ${deterioratingCount} fwd P/E > trailing alert(s)`
+      },
+      {
+        label: '4 · Research Depth',
+        value: `${allRows.filter((r) => r.research?.dive?.length).length} deep dives`,
+        sub: `${allRows.filter((r) => r.research?.scenarios?.length).length} modeled · ${allRows.filter((r) => !r.scoreInfo.withheld).length} scored`
+      }
+    ];
+
+    for (const k of kpis) {
+      const card = el('div', 'vc-kpi-card');
+      card.append(el('div', 'vc-kpi-label', k.label), el('div', 'vc-kpi-value', k.value), el('div', 'vc-kpi-sub', k.sub));
+      kpiBox.append(card);
+    }
+
+    // 3 Highlight Boxes: Biggest Movers, Zone Crossings, Estimate & Stale Watch
+    const movers = allRows
+      .filter((r) => typeof r.dayMove === 'number')
+      .slice()
+      .sort((a, b) => Math.abs(b.dayMove) - Math.abs(a.dayMove))
+      .slice(0, 4);
+
+    const b1 = el('div', 'vc-brief-box');
+    b1.append(el('h3', '', 'Biggest Moves Since Prior Close'));
+    if (movers.length) {
+      const ul = el('ul', 'vc-brief-list');
+      for (const r of movers) {
+        const li = el('li');
+        const btn = el('button', '', r.symbol);
+        btn.type = 'button';
+        btn.onclick = () => openCompanyDetail(r.symbol);
+        li.append(
+          btn,
+          document.createTextNode(
+            ` ${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}% (${r.currency} ${r.price.toFixed(2)})`
+          )
+        );
+        ul.append(li);
+      }
+      b1.append(ul);
+    } else {
+      b1.append(el('div', 'vc-muted', 'Refresh prices or load demo to compare distinct daily closes.'));
+    }
+
+    const crossings = allRows.filter((r) => r.crossings.length > 0 || SCREENS['In Initial Zone'](r)).slice(0, 4);
+    const b2 = el('div', 'vc-brief-box');
+    b2.append(el('h3', '', 'Active Price Zones & Crossings'));
+    if (crossings.length) {
+      const ul = el('ul', 'vc-brief-list');
+      for (const r of crossings) {
+        const li = el('li');
+        const btn = el('button', '', r.symbol);
+        btn.type = 'button';
+        btn.onclick = () => openCompanyDetail(r.symbol);
+        const note = r.crossings.length ? r.crossings[0].summary : `In zone (${r.initial || r.liveZone})`;
+        li.append(btn, document.createTextNode(' · ' + note));
+        ul.append(li);
+      }
+      b2.append(ul);
+    } else {
+      b2.append(el('div', 'vc-muted', 'No symbols currently inside a verified buy zone or personal target.'));
+    }
+
+    const estWatch = allRows
+      .filter((r) => r.moveInfo.estimateSignal === 'deteriorating' || r.athInvalidated || r.splitWarning)
+      .slice(0, 4);
+    const b3 = el('div', 'vc-brief-box');
+    b3.append(el('h3', '', 'Estimate Health & Data Flags'));
+    if (estWatch.length) {
+      const ul = el('ul', 'vc-brief-list');
+      for (const r of estWatch) {
+        const li = el('li');
+        const btn = el('button', '', r.symbol);
+        btn.type = 'button';
+        btn.onclick = () => openCompanyDetail(r.symbol);
+        const flag = r.splitWarning
+          ? 'Split requires review'
+          : r.athInvalidated
+            ? 'Imported ATH exceeded'
+            : `Fwd P/E (${r.forward}x) > Trailing (${r.pe}x)`;
+        li.append(btn, document.createTextNode(' · ' + flag));
+        ul.append(li);
+      }
+      b3.append(ul);
+    } else {
+      b3.append(el('div', 'vc-muted', 'No deteriorating forward-vs-trailing P/E flags or split alerts in this list.'));
+    }
+
+    hiBox.append(b1, b2, b3);
+  }
+
+  // -------------------------------------------------------------------------
+  // Render: Controls, Tabs, Screens, Saved Views
+  // -------------------------------------------------------------------------
+  function renderControls(allRows) {
+    // Watchlist selector
+    const sel = $('listSelect');
+    sel.replaceChildren(
+      ...state.lists.map((l, idx) => new Option(`${l.name} (${l.symbols.length})`, String(idx), false, idx === state.activeListIndex))
+    );
+    $('delListBtn').disabled = state.lists.length <= 1;
+    $('moveLeftBtn').disabled = state.activeListIndex <= 0;
+    $('moveRightBtn').disabled = state.activeListIndex >= state.lists.length - 1;
+    $('undoBtn').disabled = undoStack.length === 0;
+
+    // View tabs
+    const vBox = $('viewTabs');
+    vBox.replaceChildren();
+    for (const vName of Object.keys(VIEWS)) {
+      const b = el('button', 'vc-btn vc-btn-sm' + (activeView === vName ? ' active' : ''), vName);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(activeView === vName));
+      b.onclick = () => {
+        activeView = vName;
+        if (VIEWS[vName].length && !VIEWS[vName].includes(sortCol)) {
+          sortCol = VIEWS[vName].includes('rank') ? 'rank' : 'symbol';
+          sortDir = 1;
+        }
+        renderAll();
+      };
+      vBox.append(b);
+    }
+
+    // Quick screens
+    const sBox = $('screenBar');
+    sBox.replaceChildren();
+    for (const sName of Object.keys(SCREENS)) {
+      const count = allRows.filter(SCREENS[sName]).length;
+      const b = el('button', 'vc-btn vc-pill' + (activeScreen === sName ? ' active' : ''), `${sName} (${count})`);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(activeScreen === sName));
+      b.onclick = () => {
+        activeScreen = sName;
+        renderAll();
+      };
+      sBox.append(b);
+    }
+
+    // Tag filter
+    const tags = Array.from(new Set(allRows.flatMap((r) => r.tags || []))).sort();
+    const tf = $('tagFilter');
+    const prevTag = activeTag;
+    tf.replaceChildren(new Option('All tags', ''), ...tags.map((t) => new Option('#' + t, t)));
+    tf.value = tags.includes(prevTag) ? prevTag : '';
+    activeTag = tf.value;
+
+    // Saved views bar
+    const svBar = $('savedViewsBar');
+    svBar.replaceChildren();
+    if (state.savedViews.length) {
+      svBar.append(el('span', 'vc-eyebrow', 'Saved views:'));
+      state.savedViews.forEach((sv, idx) => {
+        const b = el('button', 'vc-btn vc-btn-sm vc-pill', sv.name);
+        b.type = 'button';
+        b.onclick = () => {
+          activeView = sv.view || 'Overview';
+          activeScreen = sv.screen || 'All';
+          sortCol = sv.sortCol || 'rank';
+          sortDir = sv.sortDir || 1;
+          searchText = sv.searchText || '';
+          $('searchInput').value = searchText;
+          renderAll();
+          setStatus(`Loaded saved view "${sv.name}".`);
+        };
+        const del = el('button', 'vc-btn vc-btn-sm', '×');
+        del.type = 'button';
+        del.title = `Remove saved view ${sv.name}`;
+        del.onclick = () => {
+          pushUndo('Remove saved view');
+          state.savedViews.splice(idx, 1);
+          persist('Removed saved view.');
+        };
+        svBar.append(b, del);
+      });
+    }
+
+    $('mobileModeToggle').textContent = state.settings.compactMobileCards ? 'Table' : 'Cards';
+  }
+
+  // -------------------------------------------------------------------------
+  // Render: Main Workspace Content (Table + Mobile Cards / Compare / Visuals / Thesis)
+  // -------------------------------------------------------------------------
+  function renderWorkspace(allRows, filteredRows) {
+    const box = $('workspaceContent');
+    box.replaceChildren();
+
+    if (activeView === 'Electricity Thesis') {
+      renderElectricityThesisView(box);
+      return;
+    }
+
+    if (!allRows.length) {
+      renderEmptyState(box);
+      return;
+    }
+
+    if (activeView === 'Compare') {
+      renderCompareView(box, allRows);
+      return;
+    }
+
+    if (activeView === 'Visuals') {
+      renderVisualsView(box, filteredRows);
+      return;
+    }
+
+    // Sort with MISSING VALUES ALWAYS LAST in both ascending and descending directions!
+    const sorted = filteredRows.slice().sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      const av = a[sortCol];
+      const bv = b[sortCol];
+      const aMiss = av === null || av === undefined || av === '';
+      const bMiss = bv === null || bv === undefined || bv === '';
+      if (aMiss && bMiss) return a.symbol.localeCompare(b.symbol);
+      if (aMiss) return 1;
+      if (bMiss) return -1;
+      if (typeof av === 'string' && typeof bv === 'string') return sortDir * av.localeCompare(bv);
+      return sortDir * (Number(av) - Number(bv));
+    });
+
+    if (!sorted.length) {
+      const msg = el('div', 'vc-empty');
+      msg.append(
+        el('h3', '', 'No symbols match this screen or filter'),
+        el('p', 'vc-muted', 'Note: Unknown or missing metrics never pass strict screens like "Growth at a Discount" silently.'),
+        (() => {
+          const b = el('button', 'vc-btn', 'Reset Filters');
+          b.type = 'button';
+          b.onclick = () => {
+            activeScreen = 'All';
+            searchText = '';
+            activeTag = '';
+            $('searchInput').value = '';
+            renderAll();
+          };
+          return b;
+        })()
+      );
+      box.append(msg);
+      return;
+    }
+
+    const cols = (state.customColumns && state.customColumns[activeView]) || VIEWS[activeView] || VIEWS.Overview;
+
+    // 1. Mobile Cards View (displayed automatically on <=720px when enabled)
+    const mWrap = el('div', 'vc-mobile-cards' + (state.settings.compactMobileCards ? ' is-enabled' : ''));
+    for (const r of sorted) {
+      const card = el('article', 'vc-mcard');
+      const head = el('div', 'vc-between');
+      const left = el('div');
+      const symBtn = el('button', 'vc-sym-btn', (r.pinned ? '★ ' : '') + r.symbol);
+      symBtn.type = 'button';
+      symBtn.onclick = () => openCompanyDetail(r.symbol);
+      left.append(symBtn, el('span', 'vc-sym-sub', r.name));
+      const right = el('div', 'vc-row');
+      right.append(
+        el('strong', '', `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}`),
+        r.dayMove != null
+          ? el('span', 'vc-badge ' + (r.dayMove >= 0 ? 'vc-badge-good' : 'vc-badge-bad'), `${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}%`)
+          : el('span', '', '')
+      );
+      head.append(left, right);
+
+      const grid = el('div', 'vc-mcard-grid');
+      const stats = [
+        ['Off ATH', formatCell(r.off, 'signedPct', r)],
+        ['P/E Disc', formatCell(r.discount, 'signedPct', r)],
+        ['Fwd P/E', formatCell(r.forward, 'x', r)],
+        ['RSI-14', formatCell(r.rsi, 'num1', r)],
+        ['Score', formatCell(r.videnScore, 'score', r)],
+        ['Zone', r.initial ? r.initial.split('(')[0].trim() : r.liveZone]
+      ];
+      for (const [lbl, val] of stats) {
+        const s = el('div', 'vc-mcard-stat');
+        s.append(el('small', '', lbl), el('strong', '', val));
+        grid.append(s);
+      }
+      card.append(head, grid);
+      mWrap.append(card);
+    }
+
+    // 2. Desktop / Full Sortable Table with Sticky Symbol & Headers
+    const shell = el('div', 'vc-table-shell' + (state.settings.compactMobileCards ? ' hide-on-mobile' : ''));
+    const table = el('table', 'vc-table');
+    const thead = table.createTHead();
+    const hRow = thead.insertRow();
+    for (const colKey of cols) {
+      const meta = COL_META[colKey] || { title: colKey, type: 'text' };
+      const th = document.createElement('th');
+      const btn = el(
+        'button',
+        'vc-sort-btn',
+        meta.title + (sortCol === colKey ? (sortDir === 1 ? ' ↑' : ' ↓') : '')
+      );
+      btn.type = 'button';
+      btn.onclick = () => {
+        if (sortCol === colKey) sortDir = -sortDir;
+        else {
+          sortCol = colKey;
+          sortDir = 1;
+        }
+        renderAll();
+      };
+      th.append(btn);
+      hRow.append(th);
+    }
+
+    const tbody = table.createTBody();
+    for (const r of sorted) {
+      const tr = tbody.insertRow();
+      for (const colKey of cols) {
+        const meta = COL_META[colKey] || { title: colKey, type: 'text' };
+        const td = tr.insertCell();
+        if (colKey === 'symbol') {
+          const btn = el('button', 'vc-sym-btn', (r.pinned ? '★ ' : '') + r.symbol);
+          btn.type = 'button';
+          btn.onclick = () => openCompanyDetail(r.symbol);
+          td.append(btn, el('span', 'vc-sym-sub', r.name));
+        } else {
+          const val = r[colKey];
+          td.textContent = formatCell(val, meta.type, r);
+          const tone = cellTone(colKey, val);
+          if (tone) td.className = tone;
+        }
+      }
+    }
+
+    shell.append(table);
+    box.append(mWrap, shell);
+  }
+
+  function renderEmptyState(box) {
+    const wrap = el('div', 'vc-empty');
+    wrap.append(
+      el('div', 'vc-eyebrow', 'Zero-Cost Local Research Terminal'),
+      el('h2', '', 'Start Your Viden Capital Workspace'),
+      el(
+        'p',
+        '',
+        'Import your private research JSON or All Data CSV locally, add public ticker symbols to fetch daily closes and SEC EDGAR filings, or load a clearly labeled synthetic demo dataset to explore every chart, screen, and DCF tool.'
+      )
+    );
+    const actions = el('div', 'vc-empty-actions');
+
+    const bDemo = el('button', 'vc-btn vc-btn-primary', 'Load Synthetic Public Demo (6 Fictional Companies)');
+    bDemo.type = 'button';
+    bDemo.onclick = loadSyntheticDemo;
+
+    const bImport = el('button', 'vc-btn', 'Import Private JSON / CSV');
+    bImport.type = 'button';
+    bImport.onclick = () => $('importFile').click();
+
+    const bAdd = el('button', 'vc-btn', '+ Add Ticker Symbols');
+    bAdd.type = 'button';
+    bAdd.onclick = openAddSymbolsModal;
+
+    const bThesis = el('button', 'vc-btn vc-btn-gold', 'Open U.S. Electricity Thesis Tracker');
+    bThesis.type = 'button';
+    bThesis.onclick = () => {
+      activeView = 'Electricity Thesis';
+      renderAll();
+    };
+
+    actions.append(bDemo, bImport, bAdd, bThesis);
+    wrap.append(actions);
+    box.append(wrap);
+  }
+
+  // -------------------------------------------------------------------------
+  // Render: Comparison Matrix (2–10 Instruments with Sector-Aware Highlighting)
+  // -------------------------------------------------------------------------
+  function renderCompareView(box, allRows) {
+    if (!compareSymbols.length) {
+      compareSymbols = allRows.slice(0, Math.min(4, allRows.length)).map((r) => r.symbol);
+    }
+    const validSelected = compareSymbols.filter((s) => allRows.some((r) => r.symbol === s)).slice(0, 10);
+    compareSymbols = validSelected;
+
+    const picker = el('div', 'vc-row');
+    picker.style.marginBottom = '12px';
+    picker.append(el('span', 'vc-eyebrow', 'Select 2–10 instruments:'));
+    for (const r of allRows.slice(0, 30)) {
+      const selected = compareSymbols.includes(r.symbol);
+      const btn = el('button', 'vc-btn vc-pill' + (selected ? ' active' : ''), r.symbol);
+      btn.type = 'button';
+      btn.onclick = () => {
+        if (selected) compareSymbols = compareSymbols.filter((s) => s !== r.symbol);
+        else if (compareSymbols.length < 10) compareSymbols.push(r.symbol);
+        renderAll();
+      };
+      picker.append(btn);
+    }
+    box.append(picker);
+
+    const pickedRows = compareSymbols.map((s) => allRows.find((r) => r.symbol === s)).filter(Boolean);
+    if (pickedRows.length < 2) {
+      box.append(el('p', 'vc-muted', 'Select at least 2 symbols above to compare side-by-side.'));
+      return;
+    }
+
+    const metrics = [
+      { key: 'currency', label: 'Currency', type: 'text', dir: 0 },
+      { key: 'theme', label: 'Theme / Sector', type: 'text', dir: 0 },
+      { key: 'price', label: 'Last Close', type: 'num', dir: 0 },
+      { key: 'off', label: 'Drawdown off ATH', type: 'signedPct', dir: 0 },
+      { key: 'pe', label: 'Trailing P/E', type: 'x', dir: -1 },
+      { key: 'forward', label: 'Forward P/E', type: 'x', dir: -1 },
+      { key: 'discount', label: 'P/E Discount vs 5Y', type: 'signedPct', dir: 1 },
+      { key: 'peg', label: 'PEG', type: 'num', dir: -1 },
+      { key: 'growth', label: 'Revenue YoY', type: 'signedPct', dir: 1 },
+      { key: 'epsGrowth', label: 'EPS YoY', type: 'signedPct', dir: 1 },
+      { key: 'margin', label: 'Operating Margin', type: 'pct', dir: 1 },
+      { key: 'roic', label: 'ROIC', type: 'pct', dir: 1 },
+      { key: 'fcf', label: 'FCF Yield', type: 'pct', dir: 1 },
+      { key: 'debt', label: 'Debt/EBITDA', type: 'x', dir: -1 },
+      { key: 'rsi', label: 'RSI-14', type: 'num1', dir: 0 },
+      { key: 'videnScore', label: 'Viden Score /100', type: 'score', dir: 1 },
+      { key: 'rating', label: 'Snapshot Rating /10', type: 'num1', dir: 1 }
+    ];
+
+    const wrap = el('div', 'vc-compare-grid');
+    const tbl = el('table', 'vc-mini-table');
+    const head = tbl.createTHead().insertRow();
+    head.append(el('th', '', 'Metric'));
+    for (const r of pickedRows) {
+      const th = document.createElement('th');
+      const b = el('button', 'vc-sym-btn', r.symbol);
+      b.type = 'button';
+      b.onclick = () => openCompanyDetail(r.symbol);
+      th.append(b);
+      head.append(th);
+    }
+
+    const tb = tbl.createTBody();
+    for (const m of metrics) {
+      const tr = tb.insertRow();
+      tr.append(el('td', '', m.label));
+      const nums = pickedRows.map((r) => (typeof r[m.key] === 'number' ? r[m.key] : null)).filter((v) => v !== null);
+      const best = nums.length >= 2 && m.dir !== 0 ? (m.dir > 0 ? Math.max(...nums) : Math.min(...nums)) : null;
+      const worst = nums.length >= 2 && m.dir !== 0 ? (m.dir > 0 ? Math.min(...nums) : Math.max(...nums)) : null;
+      for (const r of pickedRows) {
+        const td = tr.insertCell();
+        const val = r[m.key];
+        td.textContent = formatCell(val, m.type, r);
+        if (best !== null && val === best && best !== worst) td.className = 'vc-compare-best';
+        else if (worst !== null && val === worst && best !== worst) td.className = 'vc-compare-worst';
+      }
+    }
+    wrap.append(tbl);
+    box.append(
+      wrap,
+      el('p', 'vc-chart-legend', 'Green highlights strongest relative peer value; amber flags weakest. Compare across matching sectors and currencies carefully.')
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Render: Visuals (Drawdown Heatmap + Valuation Discount vs Growth Scatter)
+  // -------------------------------------------------------------------------
+  function renderVisualsView(box, rows) {
+    const grid = el('div', 'vc-detail-grid');
+
+    const c1 = el('div', 'vc-detail-card');
+    c1.append(el('h3', '', 'Drawdown Heatmap (% Off Verified ATH)'));
+    const hBox = el('div');
+    C.renderDrawdownHeatmap(hBox, rows, openCompanyDetail);
+    c1.append(hBox);
+
+    const c2 = el('div', 'vc-detail-card');
+    c2.append(el('h3', '', 'Valuation Discount vs Earnings Growth'));
+    const sBox = el('div');
+    C.renderValuationScatter(sBox, rows, openCompanyDetail);
+    c2.append(sBox);
+
+    grid.append(c1, c2);
+    box.append(grid);
+  }
+
+  // -------------------------------------------------------------------------
+  // Render: U.S. Electricity Buildout Thesis Tracker (EIA TWh vs GW vs GWh)
+  // -------------------------------------------------------------------------
+  function renderElectricityThesisView(box) {
+    const series = thesisData.annualSeries || T.DEFAULT_EIA_DATA.annualSeries;
+    const latest = series[series.length - 1];
+    const traj = T.projectTrajectory(series, thesisPathId, thesisCustomCagr);
+
+    const topBar = el('div', 'vc-between');
+    const titleWrap = el('div');
+    titleWrap.append(
+      el('div', 'vc-eyebrow', `${thesisData.sourceAgency || 'U.S. EIA'} · Sector Thesis Stress Test`),
+      el('h2', '', 'U.S. Electricity Buildout vs. 2030 Trajectories')
+    );
+
+    const controls = el('div', 'vc-row');
+    const sel = el('select', 'vc-select');
+    sel.setAttribute('aria-label', 'Select 2030 electricity growth trajectory');
+    for (const p of T.GROWTH_PATHS) {
+      sel.append(new Option(p.label, p.id, false, p.id === thesisPathId && thesisCustomCagr === null));
+    }
+    sel.onchange = () => {
+      thesisPathId = sel.value;
+      thesisCustomCagr = null;
+      renderAll();
+    };
+
+    const customInp = el('input', 'vc-input');
+    customInp.type = 'number';
+    customInp.step = '0.5';
+    customInp.min = '-2';
+    customInp.max = '20';
+    customInp.placeholder = 'Custom CAGR %';
+    customInp.style.width = '130px';
+    if (thesisCustomCagr !== null) customInp.value = String(thesisCustomCagr);
+    customInp.onchange = () => {
+      const v = Number(customInp.value);
+      thesisCustomCagr = Number.isFinite(v) && customInp.value !== '' ? v : null;
+      renderAll();
+    };
+
+    const fetchBtn = el('button', 'vc-btn vc-btn-sm', 'Load /api/capital/eia');
+    fetchBtn.type = 'button';
+    fetchBtn.onclick = async () => {
+      if (state.settings.offlineMode) return setStatus('Offline Mode is enabled; using embedded EIA reference series.');
+      try {
+        const res = await fetch('/api/capital/eia');
+        if (res.ok) {
+          thesisData = await res.json();
+          setStatus('Loaded documented EIA benchmark dataset (' + thesisData.datasetVersion + ').');
+          renderAll();
+        }
+      } catch {
+        setStatus('Unable to reach /api/capital/eia; using embedded EIA dataset.');
+      }
+    };
+
+    controls.append(sel, customInp, fetchBtn);
+    topBar.append(titleWrap, controls);
+    box.append(topBar);
+
+    // Strictly separated unit KPIs: TWh vs GW vs Peak GW vs Battery GW/GWh
+    const kpis = el('div', 'vc-thesis-kpis');
+    const items = [
+      ['Annual Generation (TWh)', `${latest.generationTWh.toLocaleString()} TWh`, `${latest.year} (${latest.status}) · Energy output`],
+      ['Installed Summer Capacity (GW)', `${latest.installedSummerCapacityGW.toLocaleString()} GW`, `Planned additions: +${latest.plannedAdditionsGW} GW/yr`],
+      ['Summer Peak Demand (GW)', `${latest.nonCoincidentPeakGW.toLocaleString()} GW`, 'Non-coincident grid peak'],
+      ['Utility Battery Storage', `${latest.utilityBatteryStorageGW} GW / ${latest.utilityBatteryStorageGWh} GWh`, 'Power (GW) vs Energy (GWh) kept distinct']
+    ];
+    for (const [l, v, s] of items) {
+      const k = el('div', 'vc-kpi-card');
+      k.append(el('div', 'vc-kpi-label', l), el('div', 'vc-kpi-value', v), el('div', 'vc-kpi-sub', s));
+      kpis.append(k);
+    }
+    box.append(kpis);
+
+    // Reality Check Banner
+    const banner = el('div', 'vc-detail-card');
+    banner.style.marginBottom = '12px';
+    banner.append(
+      el('strong', '', `Path Stress Test: ${traj.cagrPct}% CAGR -> ${traj.target2030TWh.toLocaleString()} TWh by 2030 (${traj.multipleVsBase}x vs ${traj.baseYear}). `),
+      document.createTextNode(
+        `From ${traj.latestYear}'s ${traj.latestObservedTWh.toLocaleString()} TWh (${traj.latestStatus}), reaching this 2030 target requires ${traj.neededRemainingCagrPct}% annual growth over the remaining years (current tracking gap: ${traj.trackingGapTWh >= 0 ? '+' : ''}${traj.trackingGapTWh.toLocaleString()} TWh).`
+      )
+    );
+    box.append(banner);
+
+    // SVG Chart
+    const chartBox = el('div');
+    C.renderThesisChart(chartBox, series, traj);
+    box.append(chartBox);
+
+    // Evidence For & Against
+    const evGrid = el('div', 'vc-evidence-grid');
+    const mkEvCard = (heading, list, badgeCls) => {
+      const card = el('div', 'vc-detail-card');
+      card.append(el('h3', '', heading));
+      for (const item of list || []) {
+        const p = el('p', '');
+        p.style.margin = '8px 0';
+        p.append(
+          el('strong', '', item.point + ' '),
+          el('span', 'vc-muted', `${item.metric} `),
+          el('span', `vc-badge ${badgeCls}`, `${item.source} · ${item.asOf}`)
+        );
+        card.append(p);
+      }
+      return card;
+    };
+    evGrid.append(
+      mkEvCard('Evidence Supporting Buildout Thesis', thesisData.evidenceFor, 'vc-badge-good'),
+      mkEvCard('Counter-Evidence & Grid Bottlenecks', thesisData.evidenceAgainst, 'vc-badge-warn')
+    );
+    box.append(evGrid);
+
+    // Sources & Table
+    const srcDiv = el('div', 'vc-chart-legend');
+    srcDiv.style.marginTop = '12px';
+    srcDiv.textContent = 'Sources: ';
+    (thesisData.sourceReferences || []).forEach((sr, i) => {
+      if (i > 0) srcDiv.append(document.createTextNode(' · '));
+      const a = el('a', '', `${sr.title} (${sr.asOf})`);
+      a.href = sr.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.color = 'var(--vc-accent)';
+      srcDiv.append(a);
+    });
+    box.append(srcDiv);
+  }
+
+  // -------------------------------------------------------------------------
+  // Full-Screen Company Detail Drawer (Answers Q3 & Q4 completely!)
+  // -------------------------------------------------------------------------
+  async function openCompanyDetail(sym) {
+    activeDetailSymbol = sym;
+    const dlg = $('detailDialog');
+    const body = $('detailContent');
+    body.replaceChildren();
+
+    // Hydrate IndexedDB OHLCV & SEC history if present
+    const hist = await S.getHistoryEntry(sym);
+    if (hist) {
+      const rec = state.data[sym] || { symbol: sym };
+      if (hist.ohlcv && (!rec.ohlcv || hist.ohlcv.length > rec.ohlcv.length)) rec.ohlcv = hist.ohlcv;
+      if (hist.sec && !rec.sec) rec.sec = hist.sec;
+      state.data[sym] = rec;
+    }
+
+    const r = buildRow(sym);
+    const q = r.research || {};
+
+    // Sticky Header
+    const head = el('div', 'vc-detail-head');
+    const hLeft = el('div');
+    const eyebrowText = [
+      r.symbol,
+      r.historicalAlias ? `Historical alias: ${r.historicalAlias} (not spliced)` : null,
+      r.theme || 'Equity Research'
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    hLeft.append(
+      el('div', 'vc-eyebrow', eyebrowText),
+      el('h2', '', r.name || r.symbol),
+      el(
+        'div',
+        '',
+        `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}` +
+          (r.dayMove != null ? ` (${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(2)}% 1D)` : '') +
+          ` · Close: ${r.date || 'n/a'} · Source: ${r.priceSource || 'Import'}`
+      )
+    );
+
+    const hActions = el('div', 'vc-row');
+    const bPin = el('button', 'vc-header-btn', r.pinned ? '★ Pinned' : '☆ Pin');
+    bPin.type = 'button';
+    bPin.onclick = () => {
+      const cur = state.data[sym] || { symbol: sym };
+      cur.pinned = !cur.pinned;
+      cur.userEdits = { ...(cur.userEdits || {}), pinned: cur.pinned };
+      state.data[sym] = cur;
+      persist();
+      openCompanyDetail(sym);
+    };
+
+    const bEdit = el('button', 'vc-header-btn', 'Edit Target / Notes / Tags');
+    bEdit.type = 'button';
+    bEdit.onclick = () => openEditRecordModal(sym);
+
+    const bQuote = el('button', 'vc-header-btn', 'Refresh Quote (5Y)');
+    bQuote.type = 'button';
+    bQuote.onclick = async () => {
+      if (state.settings.offlineMode) return setStatus('Offline Mode is active.');
+      bQuote.disabled = true;
+      bQuote.textContent = 'Fetching...';
+      await refreshSingleSymbol(sym, '5y');
+      openCompanyDetail(sym);
+    };
+
+    const bSec = el('button', 'vc-header-btn', 'Fetch SEC EDGAR');
+    bSec.type = 'button';
+    bSec.onclick = async () => {
+      if (state.settings.offlineMode) return setStatus('Offline Mode is active.');
+      bSec.disabled = true;
+      bSec.textContent = 'Fetching SEC...';
+      await fetchSecForSymbol(sym);
+      openCompanyDetail(sym);
+    };
+
+    const bClose = el('button', 'vc-header-btn', 'Close ✕');
+    bClose.type = 'button';
+    bClose.onclick = () => {
+      activeDetailSymbol = null;
+      dlg.close();
+    };
+
+    hActions.append(bPin, bEdit, bQuote, bSec, bClose);
+    head.append(hLeft, hActions);
+
+    const content = el('div', 'vc-detail-body');
+
+    // 1. Price vs Earnings & Deterministic Summary
+    const summaryCard = el('div', 'vc-detail-card');
+    summaryCard.style.marginBottom = '14px';
+    summaryCard.append(
+      el('div', 'vc-eyebrow', 'Deterministic Zero-Cost Research Brief (No LLM)'),
+      el('p', '', M.generateDeterministicSummary(r)),
+      el(
+        'div',
+        'vc-row',
+        ''
+      )
+    );
+    const q3Box = el('div', '');
+    q3Box.style.marginTop = '8px';
+    q3Box.append(
+      el('span', 'vc-badge ' + (r.moveInfo.estimateSignal === 'deteriorating' ? 'vc-badge-bad' : r.moveInfo.estimateSignal === 'improving' ? 'vc-badge-good' : ''), `Estimate Signal: ${r.moveInfo.estimateSignal}`),
+      document.createTextNode(' ' + r.moveInfo.valuationDriver + ' ' + r.moveInfo.estimateNote)
+    );
+    summaryCard.append(q3Box);
+    if (r.note) {
+      const np = el('p', '');
+      np.style.marginTop = '8px';
+      np.append(el('strong', '', 'Personal Note: '), document.createTextNode(r.note));
+      summaryCard.append(np);
+    }
+    content.append(summaryCard);
+
+    // 2. Price Chart + Historical Valuation Bands
+    const chartGrid = el('div', 'vc-detail-grid');
+    const pCard = el('div', 'vc-detail-card');
+    pCard.append(el('h3', '', 'Historical Price, Moving Averages & Entry Zones'));
+    const pChart = el('div');
+    C.renderPriceChart(pChart, r, r.zonesInfo);
+    pCard.append(pChart);
+
+    const vCard = el('div', 'vc-detail-card');
+    vCard.append(el('h3', '', 'Historical Point-in-Time P/E Bands'));
+    const vChart = el('div');
+    const peStats = M.computeHistoricalPeStats(r.sec && r.sec.annualHistory, r.ohlcv);
+    C.renderValuationBandsChart(vChart, peStats, r.pe, r.pe5);
+    vCard.append(vChart);
+    chartGrid.append(pCard, vCard);
+    content.append(chartGrid);
+
+    // 3. Viden Score Breakdown + Entry Zones + Growth-at-Discount Audit
+    const analyticsGrid = el('div', 'vc-detail-grid');
+
+    // Score card
+    const scCard = el('div', 'vc-detail-card');
+    scCard.append(
+      el(
+        'h3',
+        '',
+        r.scoreInfo.withheld
+          ? `Viden Score: Withheld (${r.scoreInfo.coveragePct}% coverage)`
+          : `Viden Score: ${r.scoreInfo.score} / 100 (${r.scoreInfo.coveragePct}% coverage · ${r.scoreInfo.sectorProfile})`
+      )
+    );
+    if (r.scoreInfo.withheld) {
+      scCard.append(el('p', 'vc-muted', r.scoreInfo.withheldReason));
+    }
+    for (const p of r.scoreInfo.breakdown) {
+      const rowDiv = el('div');
+      rowDiv.style.marginBottom = '7px';
+      const lbl = el('div', 'vc-between');
+      lbl.style.fontSize = '12px';
+      lbl.append(
+        el('span', '', `${p.label} (${p.weightPct}% wt)`),
+        el('strong', '', p.pillarScore !== null ? `${p.pillarScore}/100 (+${p.contribution})` : 'Missing')
+      );
+      const meter = el('div', 'vc-meter-bar');
+      const fill = el('div', 'vc-meter-fill');
+      fill.style.width = `${p.pillarScore !== null ? p.pillarScore : 0}%`;
+      meter.append(fill);
+      rowDiv.append(lbl, meter);
+      scCard.append(rowDiv);
+    }
+
+    // Entry Zones & Growth-at-Discount card
+    const zCard = el('div', 'vc-detail-card');
+    zCard.append(el('h3', '', 'Entry Zones (Immutable Snapshot vs Live Reference)'));
+    zCard.append(
+      el('p', 'vc-muted', `Imported Snapshot (${q.date || 'n/a'}): Initial ${q.initial || '—'} · Aggressive ${q.aggressive || '—'}`),
+      el(
+        'p',
+        '',
+        'Recalculated Reference: ' +
+          (r.zonesInfo.zones.length
+            ? r.zonesInfo.zones
+                .map((z, i) => `${i === 0 ? 'Initial' : 'Aggressive'} (${z.label}): ${z.low.toFixed(2)}–${z.high.toFixed(2)}${z.cappedAtPrice ? ' [capped]' : ''}`)
+                .join(' / ')
+            : 'No eligible anchor within 103% of price.')
+      )
+    );
+    if (r.zonesInfo.missing.length) {
+      zCard.append(el('p', 'vc-muted', 'Missing anchors: ' + r.zonesInfo.missing.join(', ')));
+    }
+    zCard.append(el('h3', '', `Growth at a Discount Audit (${r.gadInfo.passedCount}/${r.gadInfo.totalChecks})`));
+    const gadTbl = el('table', 'vc-mini-table');
+    const gtb = gadTbl.createTBody();
+    for (const chk of r.gadInfo.checks) {
+      const tr = gtb.insertRow();
+      const bCls = chk.status === 'pass' ? 'vc-badge-good' : chk.status === 'fail' ? 'vc-badge-bad' : 'vc-badge-warn';
+      tr.append(
+        el('td', '', chk.label),
+        el('td', '', chk.actual),
+        (() => {
+          const td = document.createElement('td');
+          td.append(el('span', `vc-badge ${bCls}`, chk.status.toUpperCase()));
+          return td;
+        })()
+      );
+    }
+    zCard.append(gadTbl);
+    analyticsGrid.append(scCard, zCard);
+    content.append(analyticsGrid);
+
+    // 4. SEC EDGAR Filings & Reported Financials
+    if (r.sec) {
+      const secCard = el('div', 'vc-detail-card');
+      secCard.style.marginBottom = '14px';
+      secCard.append(el('h3', '', `SEC EDGAR XBRL Company Facts (${r.sec.entityName || sym})`));
+      if (!r.sec.available) {
+        secCard.append(el('p', 'vc-muted', r.sec.reason || 'SEC EDGAR facts unavailable for this listing.'));
+      } else {
+        const ttm = r.sec.ttm || {};
+        const bs = r.sec.balanceSheet || {};
+        const fmtB = (v) => (typeof v === 'number' ? `$${(v / 1e9).toFixed(2)}B` : '—');
+        secCard.append(
+          el(
+            'p',
+            'vc-muted',
+            `As-of Period: ${r.sec.asOfPeriod || '—'} · Latest Filed: ${r.sec.latestFiledDate || '—'} · Method: ${ttm.periodMethod || '—'} · Currency: ${r.sec.currency || 'USD'}`
+          ),
+          el(
+            'p',
+            '',
+            `TTM Revenue: ${fmtB(ttm.revenue)} (${ttm.revenueYoYPct != null ? ttm.revenueYoYPct + '% YoY' : '—'}) · TTM FCF: ${fmtB(ttm.fcf)} · TTM Diluted EPS: ${ttm.epsDiluted != null ? ttm.epsDiluted.toFixed(2) : '—'} · Cash: ${fmtB(bs.cashAndEquivalents)} · Total Debt: ${fmtB(bs.totalDebt)} · ROIC: ${bs.roicPct != null ? bs.roicPct + '%' : '—'}`
+          )
+        );
+        if (Array.isArray(r.sec.filings) && r.sec.filings.length) {
+          const fRow = el('div', 'vc-row');
+          fRow.append(el('span', 'vc-eyebrow', 'Direct Filings:'));
+          for (const f of r.sec.filings.slice(0, 4)) {
+            const a = el('a', 'vc-btn vc-btn-sm', `${f.form} (${f.filed}) ↗`);
+            a.href = f.url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            fRow.append(a);
+          }
+          secCard.append(fRow);
+        }
+      }
+      content.append(secCard);
+    }
+
+    // 5. Scenario Lab, 2D Sensitivity, Probability-Weighted, DCF & Reverse DCF (Answers Q4!)
+    const labCard = el('div', 'vc-detail-card');
+    labCard.style.marginBottom = '14px';
+    renderScenarioLabSection(labCard, r);
+    content.append(labCard);
+
+    // 6. Imported Deep Dive & Scorecard (Clearly Labeled Imported Judgments)
+    if ((Array.isArray(q.dive) && q.dive.length) || (Array.isArray(q.scores) && q.scores.length)) {
+      const resGrid = el('div', 'vc-detail-grid');
+      if (Array.isArray(q.dive) && q.dive.length) {
+        const dCard = el('div', 'vc-detail-card');
+        dCard.append(el('h3', '', `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'} (Imported Judgment)`));
+        for (const [secTitle, secBody] of q.dive) {
+          const det = el('details');
+          det.open = /overview|moat|opposing|catalyst|risk/i.test(secTitle);
+          det.style.marginBottom = '8px';
+          const sum = el('summary', '', secTitle);
+          sum.style.fontWeight = '600';
+          sum.style.cursor = 'pointer';
+          det.append(sum, el('p', 'vc-muted', secBody));
+          dCard.append(det);
+        }
+        resGrid.append(dCard);
+      }
+      if (Array.isArray(q.scores) && q.scores.length) {
+        const sCard = el('div', 'vc-detail-card');
+        sCard.append(el('h3', '', `Imported Scorecard · ${q.date || 'Snapshot'} (Imported Judgment)`));
+        for (const [crit, val] of q.scores) {
+          const rowDiv = el('div');
+          rowDiv.style.marginBottom = '7px';
+          const lbl = el('div', 'vc-between');
+          lbl.style.fontSize = '12.5px';
+          lbl.append(el('span', '', crit), el('strong', '', `${val} / 10`));
+          const meter = el('div', 'vc-meter-bar');
+          const fill = el('div', 'vc-meter-fill');
+          fill.style.width = `${Math.min(100, Number(val) * 10)}%`;
+          meter.append(fill);
+          rowDiv.append(lbl, meter);
+          sCard.append(rowDiv);
+        }
+        resGrid.append(sCard);
+      }
+      content.append(resGrid);
+    }
+
+    body.append(head, content);
+    if (!dlg.open) dlg.showModal();
+  }
+
+  // -------------------------------------------------------------------------
+  // Interactive Scenario Lab + Sensitivity + DCF + Reverse DCF inside Company Detail
+  // -------------------------------------------------------------------------
+  function renderScenarioLabSection(container, r) {
+    container.replaceChildren();
+    const q = r.research || {};
+    const importedScenarios = Array.isArray(q.scenarios) ? q.scenarios : [];
+
+    container.append(
+      el('div', 'vc-eyebrow', 'Question 4 · What Assumptions Justify Buying at This Price?'),
+      el('h3', '', 'Scenario Lab, Sensitivity Matrix, DCF & Reverse DCF')
+    );
+
+    // Imported FY2030 Cases (kept intact + Clone buttons!)
+    if (importedScenarios.length) {
+      const sub = el('p', 'vc-muted', `Imported FY2030 Cases (${q.date || 'Snapshot'} — immutable imported judgments; click Clone to test your own assumptions):`);
+      const tbl = el('table', 'vc-mini-table');
+      tbl.innerHTML = '<thead><tr><th>Case</th><th>Rev ($B)</th><th>Net Margin</th><th>EPS</th><th>Exit P/E</th><th>Target</th><th>Action</th></tr></thead>';
+      const tb = tbl.createTBody();
+      const probRows = [];
+      for (const sc of importedScenarios) {
+        const [name, revB, marginFrac, eps, exitPe, target] = sc;
+        probRows.push({ name, targetPrice: target, currentPrice: r.price, horizonYears: 4, weightPct: /base/i.test(name) ? 50 : 25 });
+        const tr = tb.insertRow();
+        tr.append(
+          el('td', '', name),
+          el('td', '', revB != null ? Number(revB).toFixed(2) : '—'),
+          el('td', '', marginFrac != null ? (Number(marginFrac) * 100).toFixed(1) + '%' : '—'),
+          el('td', '', eps != null ? Number(eps).toFixed(2) : '—'),
+          el('td', '', exitPe != null ? Number(exitPe).toFixed(1) + 'x' : '—'),
+          el('td', '', target != null ? Number(target).toFixed(2) : '—')
+        );
+        const tdAct = tr.insertCell();
+        const bClone = el('button', 'vc-btn vc-btn-sm', 'Clone');
+        bClone.type = 'button';
+        bClone.onclick = () => {
+          const impliedSharesM = revB > 0 && marginFrac > 0 && eps > 0 ? (revB * marginFrac * 1000) / eps : 250;
+          fillInputs({
+            baseRevenueB: revB > 0 ? Number((revB / Math.pow(1.1, 4)).toFixed(2)) : 10,
+            revenueCagrPct: 10,
+            exitNetMarginPct: marginFrac > 0 ? Number((marginFrac * 100).toFixed(1)) : 18,
+            dilutedSharesM: Number(impliedSharesM.toFixed(1)),
+            exitPe: exitPe || 20
+          });
+        };
+        tdAct.append(bClone);
+      }
+      container.append(sub, tbl);
+
+      const pw = M.computeProbabilityWeighted(probRows.slice(0, 3));
+      if (pw.valid) {
+        container.append(
+          el(
+            'p',
+            'vc-chart-legend',
+            `Probability-Weighted (25/50/25 Bear/Base/Bull): Expected Target ${r.currency} ${pw.expectedTargetPrice.toFixed(2)} (${pw.expectedReturnPct > 0 ? '+' : ''}${pw.expectedReturnPct}% total · ${pw.expectedCagrPct}% CAGR).`
+          )
+        );
+      }
+    }
+
+    // Editable Scenario Form
+    const defaultSharesM = r.dilutedShares > 0 ? Number((r.dilutedShares / 1e6).toFixed(1)) : 250;
+    const defaultRevB = r.sec?.ttm?.revenue > 0 ? Number((r.sec.ttm.revenue / 1e9).toFixed(2)) : 10;
+    const defaultFcfM = r.sec?.ttm?.fcf > 0 ? Number((r.sec.ttm.fcf / 1e6).toFixed(0)) : r.fcfDollar > 0 ? Number((r.fcfDollar / 1e6).toFixed(0)) : 800;
+    const fxDefault = (state.settings.fxRates && state.settings.fxRates[r.currency]) || 1;
+
+    const formGrid = el('div', 'vc-form-grid');
+    formGrid.style.marginTop = '12px';
+
+    const fields = {
+      baseRevenueB: ['Base Revenue ($B)', defaultRevB],
+      revenueCagrPct: ['Rev CAGR %', r.growth != null ? Number(r.growth.toFixed(1)) : 12],
+      exitNetMarginPct: ['Exit Net Margin %', r.margin != null && r.margin > 0 ? Number((r.margin * 0.78).toFixed(1)) : 18],
+      dilutedSharesM: ['Diluted Shares (M)', defaultSharesM],
+      annualBuybackPct: ['Annual Buyback %', 1.0],
+      exitPe: ['Exit P/E (x)', r.pe5 > 0 ? Number(r.pe5.toFixed(1)) : 20],
+      horizonYears: ['Horizon (Yrs)', 4],
+      investment: ['Investment ($)', 10000],
+      annualDividendYieldPct: ['Div Yield %', r.dividendYield || 0],
+      fxToUsd: [`FX (${r.currency}->USD)`, fxDefault],
+      baseFcfM: ['Base FCF (M)', defaultFcfM],
+      discountRatePct: ['DCF Discount %', 10],
+      terminalGrowthPct: ['Terminal Growth %', 3],
+      cashM: ['Cash (M)', r.sec?.balanceSheet?.cashAndEquivalents > 0 ? Math.round(r.sec.balanceSheet.cashAndEquivalents / 1e6) : 500],
+      debtM: ['Total Debt (M)', r.sec?.balanceSheet?.totalDebt > 0 ? Math.round(r.sec.balanceSheet.totalDebt / 1e6) : 1000]
+    };
+
+    const inputs = {};
+    for (const [k, [label, initVal]] of Object.entries(fields)) {
+      const wrap = el('label', 'vc-field', label);
+      const inp = el('input', 'vc-input');
+      inp.type = 'number';
+      inp.step = 'any';
+      inp.value = String(initVal);
+      inp.style.minHeight = '32px';
+      inp.style.padding = '5px 8px';
+      inp.oninput = recomputeLab;
+      wrap.append(inp);
+      formGrid.append(wrap);
+      inputs[k] = inp;
+    }
+
+    const outBox = el('div');
+
+    function fillInputs(vals) {
+      for (const [k, v] of Object.entries(vals)) {
+        if (inputs[k] && v !== undefined && v !== null) inputs[k].value = String(v);
+      }
+      recomputeLab();
+    }
+
+    function recomputeLab() {
+      outBox.replaceChildren();
+      const params = {
+        currentPrice: r.price,
+        currency: r.currency,
+        baseRevenueB: Number(inputs.baseRevenueB.value),
+        revenueCagrPct: Number(inputs.revenueCagrPct.value),
+        exitNetMarginPct: Number(inputs.exitNetMarginPct.value),
+        dilutedSharesM: Number(inputs.dilutedSharesM.value),
+        annualBuybackPct: Number(inputs.annualBuybackPct.value),
+        exitPe: Number(inputs.exitPe.value),
+        horizonYears: Number(inputs.horizonYears.value),
+        investment: Number(inputs.investment.value),
+        annualDividendYieldPct: Number(inputs.annualDividendYieldPct.value),
+        fxToUsd: Number(inputs.fxToUsd.value)
+      };
+
+      const proj = M.runScenarioProjection(params);
+      const dcf = M.runDcf({
+        currentPrice: r.price,
+        baseFcfM: Number(inputs.baseFcfM.value),
+        fcfGrowthPct: Number(inputs.revenueCagrPct.value),
+        discountRatePct: Number(inputs.discountRatePct.value),
+        terminalGrowthPct: Number(inputs.terminalGrowthPct.value),
+        years: Number(inputs.horizonYears.value),
+        cashM: Number(inputs.cashM.value),
+        debtM: Number(inputs.debtM.value),
+        dilutedSharesM: Number(inputs.dilutedSharesM.value)
+      });
+      const revDcf = M.runReverseDcf({
+        currentPrice: r.price,
+        dilutedSharesM: Number(inputs.dilutedSharesM.value),
+        baseFcfM: Number(inputs.baseFcfM.value),
+        discountRatePct: Number(inputs.discountRatePct.value),
+        terminalGrowthPct: Number(inputs.terminalGrowthPct.value),
+        years: Number(inputs.horizonYears.value),
+        cashM: Number(inputs.cashM.value),
+        debtM: Number(inputs.debtM.value)
+      });
+
+      const resGrid = el('div', 'vc-morning-highlights');
+
+      // Card A: Exit P/E Scenario Output
+      const cA = el('div', 'vc-brief-box');
+      cA.append(el('h3', '', 'Editable Exit-Multiple Scenario'));
+      if (proj.valid) {
+        cA.append(
+          el('div', '', `Target: ${proj.currency} ${proj.targetPrice.toFixed(2)}` + (proj.currency !== 'USD' && proj.usdTargetPrice ? ` (USD ${proj.usdTargetPrice.toFixed(2)})` : '')),
+          el('div', '', `Total Return: ${proj.totalReturnPct > 0 ? '+' : ''}${proj.totalReturnPct}% · ${proj.horizonYears}Y CAGR: ${proj.cagrPct}%`),
+          el('div', 'vc-muted', `Exit Rev ${proj.exitRevenueB}B · Exit EPS ${proj.exitEps} · $${Number(inputs.investment.value).toLocaleString()} -> $${proj.endingInvestmentValue.toLocaleString()}`)
+        );
+      } else {
+        cA.append(el('div', 'vc-num-warn', proj.error));
+      }
+
+      // Card B: DCF (Explicit EV vs Equity Value!)
+      const cB = el('div', 'vc-brief-box');
+      cB.append(el('h3', '', 'DCF Valuation (EV vs Equity Value)'));
+      if (dcf.valid) {
+        cB.append(
+          el('div', '', `Intrinsic / Share: ${r.currency} ${dcf.intrinsicPerShare.toFixed(2)}` + (dcf.marginOfSafetyPct != null ? ` (${dcf.marginOfSafetyPct > 0 ? '+' : ''}${dcf.marginOfSafetyPct}% MoS)` : '')),
+          el('div', '', `Enterprise Value: ${dcf.enterpriseValueM.toLocaleString()}M · Net Debt: ${dcf.netDebtM.toLocaleString()}M`),
+          el('div', 'vc-muted', `Equity Value: ${dcf.equityValueM.toLocaleString()}M · Terminal Value share of EV: ${dcf.terminalShareOfEvPct}%`)
+        );
+      } else {
+        cB.append(el('div', 'vc-num-warn', dcf.error));
+      }
+
+      // Card C: Reverse DCF (Implied Expectations)
+      const cC = el('div', 'vc-brief-box');
+      cC.append(el('h3', '', 'Reverse DCF (Market-Implied Growth)'));
+      if (revDcf.valid) {
+        cC.append(
+          el('div', 'vc-num-good', `Implied FCF CAGR: ${revDcf.impliedFcfCagrPct}% / yr`),
+          el('div', 'vc-muted', revDcf.summary)
+        );
+      } else {
+        cC.append(el('div', 'vc-num-warn', revDcf.error));
+      }
+
+      resGrid.append(cA, cB, cC);
+      outBox.append(resGrid);
+
+      // 2D Sensitivity Matrix (Revenue CAGR x Exit P/E)
+      if (proj.valid) {
+        const mat = M.buildSensitivityMatrix(params);
+        const det = el('details');
+        det.style.marginTop = '10px';
+        det.append(el('summary', '', '2D Sensitivity Table (Revenue CAGR % vs Exit P/E -> Target Price / CAGR)'));
+        const sTbl = el('table', 'vc-mini-table');
+        const sh = sTbl.createTHead().insertRow();
+        sh.append(el('th', '', 'Rev CAGR \\ Exit P/E'));
+        for (const pe of mat.exitPes) sh.append(el('th', '', `${pe}x`));
+        const stb = sTbl.createTBody();
+        for (const rowObj of mat.rows) {
+          const tr = stb.insertRow();
+          tr.append(el('td', '', `${rowObj.revenueCagrPct}%`));
+          for (const cell of rowObj.cells) {
+            const td = tr.insertCell();
+            td.textContent = cell.targetPrice != null ? `${cell.targetPrice.toFixed(0)} (${cell.cagrPct}%)` : '—';
+            if (cell.cagrPct >= 15) td.className = 'vc-num-good';
+            else if (cell.cagrPct < 0) td.className = 'vc-num-bad';
+          }
+        }
+        det.append(sTbl);
+        outBox.append(det);
+      }
+    }
+
+    container.append(formGrid, outBox);
+    recomputeLab();
+  }
+
+  // -------------------------------------------------------------------------
+  // Live Price Refresh & SEC EDGAR Fetch (Bounded Concurrency + Offline Guard)
+  // -------------------------------------------------------------------------
+  async function refreshSingleSymbol(sym, range = '2y') {
+    const res = await fetch(`/api/capital?symbol=${encodeURIComponent(sym)}&range=${range}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `HTTP ${res.status}`);
+    }
+    const payload = await res.json();
+    const prev = state.data[sym] || { symbol: sym };
+
+    if (prev.currency && payload.currency && prev.currency !== payload.currency) {
+      throw new Error(`Currency mismatch (${prev.currency} vs ${payload.currency}); preserved existing snapshot.`);
+    }
+    const prevDate = prev.date || '';
+    const newSplits = (payload.splits || []).filter((sd) => prevDate && sd > prevDate);
+    if (newSplits.length) {
+      prev.splitWarning = `Split on ${newSplits.join(', ')} detected; review ATH & EPS before trusting old snapshot ratios.`;
+      state.data[sym] = prev;
+      persist();
+      throw new Error(`New split detected (${newSplits.join(', ')}); preserved previous snapshot for review.`);
+    }
+
+    const tech = M.computeTechnicalSnapshot(payload.ohlcv || payload.bars.map((b) => [b[0], b[1], b[3], b[2], b[1], null]));
+    if (!tech) throw new Error('No completed closes returned.');
+
+    const updated = {
+      ...prev,
+      symbol: sym,
+      currency: payload.currency,
+      price: tech.close,
+      previousClose: tech.previousClose ?? prev.price ?? null,
+      previousDate: tech.previousDate ?? prev.date ?? null,
+      date: tech.date,
+      priceSource: payload.provider || 'Public Chart API',
+      retrievedAt: payload.retrievedAt,
+      low52: tech.low52,
+      high52: tech.high52,
+      ma20: tech.ma20,
+      ma50: tech.ma50,
+      ma100: tech.ma100,
+      ma200: tech.ma200,
+      rsi: tech.rsi14,
+      macd: tech.macd,
+      bollinger: tech.bollinger,
+      relativeVolume: tech.relativeVolume,
+      returns: tech.returns,
+      windowMaxDrawdownPct: tech.windowMaxDrawdownPct,
+      series: (payload.ohlcv || []).map((b) => b[4]).slice(-90),
+      ohlcv: (payload.ohlcv || []).slice(-90),
+      provenance: { ...(prev.provenance || {}), ...(payload.provenance || {}) }
+    };
+    if (updated.ath && (updated.price > updated.ath * 1.0001 || updated.high52 > updated.ath * 1.0001)) {
+      updated.athInvalidatedReason = 'Observed price exceeded imported ATH.';
+      delete updated.ath;
+    }
+
+    state.data[sym] = updated;
+    await S.saveHistoryEntry(sym, { ohlcv: payload.ohlcv });
+    persist();
+    return payload;
+  }
+
+  async function fetchSecForSymbol(sym) {
+    const res = await fetch(`/api/capital/fundamentals?symbol=${encodeURIComponent(sym)}`);
+    if (!res.ok) {
+      setStatus(`SEC EDGAR lookup for ${sym} returned HTTP ${res.status}; local fundamentals preserved.`);
+      return;
+    }
+    const sec = await res.json();
+    const cur = state.data[sym] || { symbol: sym };
+    cur.sec = sec;
+    if (sec.available) {
+      cur.entityName = sec.entityName;
+      if (sec.ttm) {
+        if (sec.ttm.epsDiluted != null) cur.ttmEps = sec.ttm.epsDiluted;
+        if (sec.ttm.fcf != null) cur.fcfDollar = sec.ttm.fcf;
+        if (sec.ttm.revenueYoYPct != null && cur.growth == null) cur.growth = sec.ttm.revenueYoYPct;
+        if (sec.ttm.epsYoYPct != null && cur.epsGrowth == null) cur.epsGrowth = sec.ttm.epsYoYPct;
+        if (sec.ttm.operatingMarginPct != null && cur.margin == null) cur.margin = sec.ttm.operatingMarginPct;
+      }
+      if (sec.balanceSheet) {
+        if (sec.balanceSheet.dilutedShares > 0) {
+          cur.dilutedShares = sec.balanceSheet.dilutedShares;
+          if (cur.price > 0) {
+            cur.marketCap = M.computeMarketCap(cur.price, cur.dilutedShares);
+            const fx = (state.settings.fxRates && state.settings.fxRates[cur.currency || 'USD']) || 1;
+            cur.marketCapUsd = cur.marketCap ? Math.round(cur.marketCap * fx) : null;
+          }
+        }
+        if (sec.balanceSheet.roicPct != null && cur.roic == null) cur.roic = sec.balanceSheet.roicPct;
+        if (sec.balanceSheet.interestCoverage != null) cur.interestCoverage = sec.balanceSheet.interestCoverage;
+      }
+      cur.provenance = { ...(cur.provenance || {}), sec: sec.provenance };
+      setStatus(`Loaded SEC EDGAR facts for ${sym} (as of ${sec.asOfPeriod}).`);
+    } else {
+      setStatus(`${sym}: ${sec.reason || 'Not covered by SEC EDGAR.'}`);
+    }
+    state.data[sym] = cur;
+    await S.saveHistoryEntry(sym, { sec });
+    persist();
+  }
+
+  async function refreshActiveList() {
+    if (isRefreshing) return;
+    if (state.settings.offlineMode) {
+      setStatus('Offline Mode is enabled. Switch to Online Mode to refresh public daily prices.');
+      return;
+    }
+    const syms = currentList().symbols || [];
+    if (!syms.length) {
+      setStatus('Add ticker symbols or import data before refreshing.');
+      return;
+    }
+    isRefreshing = true;
+    $('refreshBtn').disabled = true;
+    let ok = 0;
+    let fail = 0;
+    let idx = 0;
+    const concurrency = 3;
+
+    async function worker() {
+      while (idx < syms.length) {
+        const s = syms[idx++];
+        $('syncStatus').textContent = `Refreshing ${ok + fail + 1}/${syms.length}...`;
+        try {
+          await refreshSingleSymbol(s, '2y');
+          ok += 1;
+        } catch {
+          fail += 1;
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, syms.length) }, worker));
+    isRefreshing = false;
+    $('refreshBtn').disabled = false;
+    const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    $('syncStatus').textContent = `Last refresh ${stamp} · ${ok} updated, ${fail} preserved on error.`;
+    setStatus(`Price refresh complete: ${ok} updated, ${fail} failed (previous snapshots preserved).`);
+    renderAll();
+  }
+
+  // -------------------------------------------------------------------------
+  // Modals: Merge Preview, Add Tickers, Edit Record, Score Weights, Columns, Alerts
+  // -------------------------------------------------------------------------
+  function openModal(title, builderFn) {
+    $('modalTitle').textContent = title;
+    const body = $('modalBody');
+    body.replaceChildren();
+    builderFn(body, () => $('modalDialog').close());
+    $('modalDialog').showModal();
+  }
+
+  function openMergePreviewModal(incomingObj, filename) {
+    let overwriteEdits = false;
+    openModal(`Import Merge Preview · ${filename}`, (body, close) => {
+      const renderPreview = () => {
+        body.replaceChildren();
+        let preview;
+        try {
+          preview = S.previewImportMerge(state, incomingObj, { overwriteUserEdits: overwriteEdits });
+        } catch (err) {
+          body.append(el('p', 'vc-num-bad', err.message));
+          return;
+        }
+
+        const ul = el('ul');
+        ul.style.paddingLeft = '18px';
+        const items = [
+          `Incoming records: ${preview.totalIncoming}`,
+          `New symbols to add: ${preview.added}`,
+          `Existing symbols to update (newer or matching dates): ${preview.updated}`,
+          `Newer local records preserved untouched: ${preview.preservedOlder}`,
+          `Deep dives included: ${preview.deepDivesIncluded} · Scenario cases: ${preview.scenariosIncluded}`,
+          `Currency mismatches skipped: ${preview.currencyMismatches}`
+        ];
+        for (const t of items) ul.append(el('li', '', t));
+        body.append(ul);
+
+        if (preview.warnings.length) {
+          const wBox = el('div', 'vc-detail-card');
+          wBox.style.marginBottom = '10px';
+          wBox.append(el('strong', 'vc-num-warn', `Validation notices (${preview.warnings.length}):`));
+          for (const w of preview.warnings.slice(0, 6)) wBox.append(el('div', 'vc-muted', '• ' + w));
+          body.append(wBox);
+        }
+
+        const chkLbl = el('label', 'vc-row');
+        chkLbl.style.margin = '10px 0';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = overwriteEdits;
+        chk.onchange = () => {
+          overwriteEdits = chk.checked;
+          renderPreview();
+        };
+        chkLbl.append(chk, document.createTextNode('Overwrite existing personal notes & manual targets if present in import'));
+        body.append(chkLbl);
+
+        const acts = el('div', 'vc-row');
+        const bApply = el('button', 'vc-btn vc-btn-primary', 'Confirm & Merge Locally');
+        bApply.type = 'button';
+        bApply.onclick = () => {
+          pushUndo('Import ' + filename);
+          const applied = S.applyImportMerge(state, incomingObj, { overwriteUserEdits: overwriteEdits });
+          state = applied.state;
+          close();
+          persist(`Merged ${applied.preview.totalIncoming} records (${applied.preview.added} new, ${applied.preview.updated} updated).`);
+        };
+        const bCancel = el('button', 'vc-btn', 'Cancel');
+        bCancel.type = 'button';
+        bCancel.onclick = close;
+        acts.append(bApply, bCancel);
+        body.append(acts);
+      };
+      renderPreview();
+    });
+  }
+
+  function openAddSymbolsModal() {
+    openModal('Add Ticker Symbols', (body, close) => {
+      const p = el('p', 'vc-muted', 'Paste one or more ticker symbols separated by commas, spaces, or newlines (e.g. MSFT, NVDA, ENR.DE).');
+      const ta = el('textarea', 'vc-textarea');
+      ta.rows = 4;
+      ta.placeholder = 'MSFT, AAPL, ENR.DE';
+      const acts = el('div', 'vc-row');
+      acts.style.marginTop = '12px';
+      const bSave = el('button', 'vc-btn vc-btn-primary', 'Add to ' + currentList().name);
+      bSave.type = 'button';
+      bSave.onclick = () => {
+        const parts = ta.value.split(/[\s,;]+/).filter(Boolean);
+        if (!parts.length) return;
+        const parsed = [];
+        for (const raw of parts) {
+          try {
+            parsed.push(S.normalizeSymbol(raw).symbol);
+          } catch (err) {
+            setStatus(err.message);
+            return;
+          }
+        }
+        pushUndo('Add symbols');
+        const cur = currentList();
+        cur.symbols = Array.from(new Set([...cur.symbols, ...parsed]));
+        for (const s of parsed) {
+          if (!state.data[s]) state.data[s] = { symbol: s };
+        }
+        close();
+        persist(`Added ${parsed.length} symbol(s) to ${cur.name}.`);
+      };
+      acts.append(bSave);
+      body.append(p, ta, acts);
+    });
+  }
+
+  function openEditRecordModal(sym) {
+    const r = state.data[sym] || { symbol: sym };
+    openModal(`Edit Personal Research · ${sym}`, (body, close) => {
+      const fTarget = el('label', 'vc-field', `Personal Target Price (${r.currency || 'USD'})`);
+      const iTarget = el('input', 'vc-input');
+      iTarget.type = 'number';
+      iTarget.step = 'any';
+      iTarget.value = r.target != null ? String(r.target) : '';
+      fTarget.append(iTarget);
+
+      const fConv = el('label', 'vc-field', 'Personal Conviction (1–10, overrides imported rating in Score)');
+      const iConv = el('input', 'vc-input');
+      iConv.type = 'number';
+      iConv.min = '0';
+      iConv.max = '10';
+      iConv.step = '0.5';
+      iConv.value = r.personalConviction != null ? String(r.personalConviction) : '';
+      fConv.append(iConv);
+
+      const fTags = el('label', 'vc-field', 'Tags (comma-separated, e.g. Core, Watch, Grid)');
+      const iTags = el('input', 'vc-input');
+      iTags.value = Array.isArray(r.tags) ? r.tags.join(', ') : '';
+      fTags.append(iTags);
+
+      const fNote = el('label', 'vc-field', 'Personal Research Note (stored separately from imported fields)');
+      const iNote = el('textarea', 'vc-textarea');
+      iNote.rows = 5;
+      iNote.value = r.note || '';
+      fNote.append(iNote);
+
+      const acts = el('div', 'vc-between');
+      acts.style.marginTop = '12px';
+      const bSave = el('button', 'vc-btn vc-btn-primary', 'Save Locally');
+      bSave.type = 'button';
+      bSave.onclick = () => {
+        const tgt = iTarget.value.trim() ? Number(iTarget.value) : null;
+        if (tgt !== null && !(Number.isFinite(tgt) && tgt > 0)) return setStatus('Target price must be positive.');
+        const conv = iConv.value.trim() ? Number(iConv.value) : null;
+        if (conv !== null && !(Number.isFinite(conv) && conv >= 0 && conv <= 10)) return setStatus('Conviction must be 0–10.');
+        const tags = iTags.value.split(',').map((t) => t.trim()).filter(Boolean);
+        pushUndo('Edit ' + sym);
+        const cur = state.data[sym] || { symbol: sym };
+        cur.userEdits = {
+          ...(cur.userEdits || {}),
+          target: tgt,
+          personalConviction: conv,
+          tags,
+          note: iNote.value.trim().slice(0, 5000)
+        };
+        cur.target = cur.userEdits.target;
+        cur.personalConviction = cur.userEdits.personalConviction;
+        cur.tags = cur.userEdits.tags;
+        cur.note = cur.userEdits.note;
+        state.data[sym] = cur;
+        close();
+        persist(`Saved personal edits for ${sym}.`);
+        if (activeDetailSymbol === sym) openCompanyDetail(sym);
+      };
+
+      const bRem = el('button', 'vc-btn vc-btn-danger', 'Remove from Current List');
+      bRem.type = 'button';
+      bRem.onclick = () => {
+        pushUndo('Remove ' + sym);
+        currentList().symbols = currentList().symbols.filter((s) => s !== sym);
+        close();
+        if (activeDetailSymbol === sym) $('detailDialog').close();
+        persist(`Removed ${sym} from ${currentList().name}. Shared research retained.`);
+      };
+
+      acts.append(bSave, bRem);
+      body.append(fTarget, fConv, fTags, fNote, acts);
+    });
+  }
+
+  function openScoreWeightsModal() {
+    openModal('Configure Viden 100-Point Score Weights', (body, close) => {
+      const w = { ...state.settings.scoreWeights };
+      const grid = el('div', 'vc-form-grid');
+      const labels = {
+        valuation: 'Valuation (%)',
+        quality: 'Quality (%)',
+        growth: 'Growth (%)',
+        technicals: 'Technicals (%)',
+        historicalDiscount: 'Historical Discount (%)',
+        conviction: 'Personal Conviction (%)'
+      };
+      const inps = {};
+      for (const [k, lbl] of Object.entries(labels)) {
+        const f = el('label', 'vc-field', lbl);
+        const i = el('input', 'vc-input');
+        i.type = 'number';
+        i.min = '0';
+        i.max = '100';
+        i.value = String(w[k]);
+        f.append(i);
+        grid.append(f);
+        inps[k] = i;
+      }
+      const bSave = el('button', 'vc-btn vc-btn-primary', 'Apply Weights');
+      bSave.type = 'button';
+      bSave.onclick = () => {
+        pushUndo('Update score weights');
+        for (const k of Object.keys(labels)) {
+          state.settings.scoreWeights[k] = Math.max(0, Number(inps[k].value) || 0);
+        }
+        close();
+        persist('Updated Viden Score pillar weights.');
+      };
+      const bReset = el('button', 'vc-btn', 'Reset Defaults (25/20/20/15/10/10)');
+      bReset.type = 'button';
+      bReset.onclick = () => {
+        state.settings.scoreWeights = { ...M.DEFAULT_SCORE_WEIGHTS };
+        close();
+        persist('Restored default Viden Score weights.');
+      };
+      const acts = el('div', 'vc-row');
+      acts.append(bSave, bReset);
+      body.append(el('p', 'vc-muted', 'Scores are withheld automatically when weighted input coverage is below 50%.'), grid, acts);
+    });
+  }
+
+  function openColumnsModal() {
+    if (!VIEWS[activeView] || !VIEWS[activeView].length) {
+      setStatus('Column selection applies to tabular research views.');
+      return;
+    }
+    openModal(`Choose Columns · ${activeView}`, (body, close) => {
+      const currentCols = new Set((state.customColumns && state.customColumns[activeView]) || VIEWS[activeView]);
+      const grid = el('div', 'vc-form-grid');
+      const checks = {};
+      for (const [k, meta] of Object.entries(COL_META)) {
+        const lbl = el('label', 'vc-row');
+        lbl.style.fontSize = '12.5px';
+        const c = document.createElement('input');
+        c.type = 'checkbox';
+        c.checked = currentCols.has(k);
+        if (k === 'symbol') c.disabled = true;
+        lbl.append(c, document.createTextNode(meta.title));
+        grid.append(lbl);
+        checks[k] = c;
+      }
+      const bSave = el('button', 'vc-btn vc-btn-primary', 'Apply Columns');
+      bSave.type = 'button';
+      bSave.onclick = () => {
+        const chosen = ['symbol', ...Object.keys(COL_META).filter((k) => k !== 'symbol' && checks[k].checked)];
+        state.customColumns[activeView] = chosen;
+        close();
+        persist(`Updated visible columns for ${activeView}.`);
+      };
+      const bReset = el('button', 'vc-btn', 'Reset View Defaults');
+      bReset.type = 'button';
+      bReset.onclick = () => {
+        delete state.customColumns[activeView];
+        close();
+        persist(`Restored default columns for ${activeView}.`);
+      };
+      const acts = el('div', 'vc-row');
+      acts.style.marginTop = '12px';
+      acts.append(bSave, bReset);
+      body.append(grid, acts);
+    });
+  }
+
+  function openAlertsModal() {
+    openModal('In-App Research Alerts', (body, close) => {
+      if (!state.alerts.length) {
+        body.append(el('p', 'vc-muted', 'No alerts yet. Zone entries (against fixed prior bands), target hits, and deteriorating estimate alerts appear here.'));
+        return;
+      }
+      const bRead = el('button', 'vc-btn vc-btn-sm', 'Mark All Read');
+      bRead.type = 'button';
+      bRead.onclick = () => {
+        state.alerts.forEach((a) => (a.read = true));
+        persist('Marked alerts read.');
+        close();
+      };
+      body.append(bRead);
+      const ul = el('ul', 'vc-brief-list');
+      ul.style.marginTop = '10px';
+      for (const a of state.alerts) {
+        const li = el('li');
+        li.style.padding = '8px 0';
+        li.style.borderBottom = '1px solid var(--vc-border)';
+        const btn = el('button', '', a.title);
+        btn.type = 'button';
+        btn.onclick = () => {
+          a.read = true;
+          persist();
+          close();
+          openCompanyDetail(a.symbol);
+        };
+        li.append(btn, el('span', 'vc-muted', ` · ${a.date}`));
+        ul.append(li);
+      }
+      body.append(ul);
+    });
+  }
+
+  function loadSyntheticDemo() {
+    const demo = S.buildSyntheticDemoPayload();
+    pushUndo('Load Synthetic Demo');
+    const applied = S.applyImportMerge(state, demo, { overwriteUserEdits: false });
+    state = applied.state;
+    const idx = state.lists.findIndex((l) => l.name === 'Synthetic Demo Watchlist');
+    if (idx >= 0) state.activeListIndex = idx;
+    persist('Loaded Synthetic Public Demo (6 fictional companies — zero private data).');
+  }
+
+  // -------------------------------------------------------------------------
+  // Theme, Offline Mode & Weekday 4:30 PM ET Auto-Refresh Check
+  // -------------------------------------------------------------------------
+  function applyThemeAndOfflineUi() {
+    document.documentElement.setAttribute('data-theme', state.settings.darkMode ? 'dark' : 'light');
+    $('themeToggle').textContent = state.settings.darkMode ? 'Light Mode' : 'Dark Mode';
+    $('themeToggle').setAttribute('aria-pressed', String(state.settings.darkMode));
+
+    const off = Boolean(state.settings.offlineMode);
+    $('offlineToggle').textContent = off ? 'Offline Mode (Blocked)' : 'Online Mode';
+    $('offlineToggle').classList.toggle('is-offline', off);
+    $('offlineToggle').setAttribute('aria-pressed', String(off));
+    $('autoRefreshCheck').checked = Boolean(state.settings.autoRefreshWeekday);
+
+    const originLabel = location.hostname.includes('vercel.app')
+      ? 'Preview storage (separate from prod)'
+      : 'Local browser storage · No tracking';
+    $('storageScopeBadge').textContent = originLabel;
+  }
+
+  function maybeAutoRefreshWeekday() {
+    if (!state.settings.autoRefreshWeekday || state.settings.offlineMode || isRefreshing) return;
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date());
+    const get = (t) => parts.find((p) => p.type === t)?.value || '';
+    const wd = get('weekday');
+    if (['Sat', 'Sun'].includes(wd)) return;
+    const minutes = Number(get('hour')) * 60 + Number(get('minute'));
+    const nyToday = `${get('year')}-${get('month')}-${get('day')}`;
+    if (minutes >= 16 * 60 + 30 && currentList().lastAutoCheck !== nyToday) {
+      currentList().lastAutoCheck = nyToday;
+      S.saveState(state);
+      refreshActiveList();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Wire Event Handlers
+  // -------------------------------------------------------------------------
+  $('modalCloseBtn').onclick = () => $('modalDialog').close();
+
+  $('themeToggle').onclick = () => {
+    state.settings.darkMode = !state.settings.darkMode;
+    persist();
+  };
+
+  $('offlineToggle').onclick = () => {
+    state.settings.offlineMode = !state.settings.offlineMode;
+    persist(
+      state.settings.offlineMode
+        ? 'Offline Mode enabled: all outbound quote and SEC requests are blocked.'
+        : 'Online Mode enabled.'
+    );
+  };
+
+  $('autoRefreshCheck').onchange = (e) => {
+    state.settings.autoRefreshWeekday = Boolean(e.target.checked);
+    persist();
+    maybeAutoRefreshWeekday();
+  };
+
+  $('alertsBtn').onclick = openAlertsModal;
+  $('refreshBtn').onclick = refreshActiveList;
+  $('addSymbolsBtn').onclick = openAddSymbolsModal;
+  $('demoBtn').onclick = loadSyntheticDemo;
+  $('scoreWeightsBtn').onclick = openScoreWeightsModal;
+  $('columnsBtn').onclick = openColumnsModal;
+
+  $('mobileModeToggle').onclick = () => {
+    state.settings.compactMobileCards = !state.settings.compactMobileCards;
+    persist();
+  };
+
+  $('listSelect').onchange = (e) => {
+    state.activeListIndex = Number(e.target.value) || 0;
+    searchText = '';
+    $('searchInput').value = '';
+    persist();
+  };
+
+  $('searchInput').oninput = (e) => {
+    searchText = e.target.value;
+    renderAll();
+  };
+
+  $('tagFilter').onchange = (e) => {
+    activeTag = e.target.value;
+    renderAll();
+  };
+
+  $('newListBtn').onclick = () => {
+    openModal('Create New Watchlist', (body, close) => {
+      const i = el('input', 'vc-input');
+      i.placeholder = 'e.g. Grid Infrastructure';
+      i.style.width = '100%';
+      const b = el('button', 'vc-btn vc-btn-primary', 'Create List');
+      b.type = 'button';
+      b.style.marginTop = '10px';
+      b.onclick = () => {
+        const name = i.value.trim();
+        if (!name || state.lists.some((l) => l.name === name)) return setStatus('Choose a unique list name.');
+        pushUndo('Create list');
+        state.lists.push({ id: 'list-' + Date.now(), name, symbols: [] });
+        state.activeListIndex = state.lists.length - 1;
+        close();
+        persist(`Created watchlist "${name}".`);
+      };
+      body.append(i, b);
+    });
+  };
+
+  $('renameListBtn').onclick = () => {
+    const cur = currentList();
+    openModal('Rename Watchlist', (body, close) => {
+      const i = el('input', 'vc-input');
+      i.value = cur.name;
+      i.style.width = '100%';
+      const b = el('button', 'vc-btn vc-btn-primary', 'Save Name');
+      b.type = 'button';
+      b.style.marginTop = '10px';
+      b.onclick = () => {
+        const name = i.value.trim();
+        if (!name || (name !== cur.name && state.lists.some((l) => l.name === name))) return setStatus('Choose a unique list name.');
+        pushUndo('Rename list');
+        cur.name = name;
+        close();
+        persist(`Renamed list to "${name}".`);
+      };
+      body.append(i, b);
+    });
+  };
+
+  $('dupListBtn').onclick = () => {
+    const cur = currentList();
+    pushUndo('Duplicate list');
+    const copyName = `${cur.name} (Copy)`;
+    state.lists.push({ id: 'list-' + Date.now(), name: copyName, symbols: cur.symbols.slice() });
+    state.activeListIndex = state.lists.length - 1;
+    persist(`Duplicated "${cur.name}".`);
+  };
+
+  $('moveLeftBtn').onclick = () => {
+    if (state.activeListIndex <= 0) return;
+    pushUndo('Reorder list');
+    const i = state.activeListIndex;
+    [state.lists[i - 1], state.lists[i]] = [state.lists[i], state.lists[i - 1]];
+    state.activeListIndex = i - 1;
+    persist('Moved list left.');
+  };
+
+  $('moveRightBtn').onclick = () => {
+    if (state.activeListIndex >= state.lists.length - 1) return;
+    pushUndo('Reorder list');
+    const i = state.activeListIndex;
+    [state.lists[i + 1], state.lists[i]] = [state.lists[i], state.lists[i + 1]];
+    state.activeListIndex = i + 1;
+    persist('Moved list right.');
+  };
+
+  $('delListBtn').onclick = () => {
+    if (state.lists.length <= 1) return;
+    const removed = currentList().name;
+    pushUndo('Delete list ' + removed);
+    state.lists.splice(state.activeListIndex, 1);
+    state.activeListIndex = Math.max(0, state.activeListIndex - 1);
+    persist(`Deleted list "${removed}". Shared company research retained. Click Undo to restore.`);
+  };
+
+  $('undoBtn').onclick = () => {
+    const prev = undoStack.pop();
+    if (!prev) return;
+    state = JSON.parse(prev.snapshot);
+    persist(`Undid: ${prev.label}.`);
+  };
+
+  $('saveViewBtn').onclick = () => {
+    openModal('Save Current View & Filter', (body, close) => {
+      const i = el('input', 'vc-input');
+      i.placeholder = `${activeView} · ${activeScreen}`;
+      i.style.width = '100%';
+      const b = el('button', 'vc-btn vc-btn-primary', 'Save View');
+      b.type = 'button';
+      b.style.marginTop = '10px';
+      b.onclick = () => {
+        const name = i.value.trim() || `${activeView} · ${activeScreen}`;
+        pushUndo('Save view');
+        state.savedViews.push({ name, view: activeView, screen: activeScreen, sortCol, sortDir, searchText });
+        close();
+        persist(`Saved view "${name}".`);
+      };
+      body.append(i, b);
+    });
+  };
+
+  // File Import (JSON or CSV) -> Always opens Merge Preview Modal first!
+  $('importFile').onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      if (file.name.toLowerCase().endsWith('.csv')) {
+        const defaultDate = new Date().toISOString().slice(0, 10);
+        const dt = prompt('Enter market close date for this CSV (YYYY-MM-DD):', defaultDate);
+        if (!dt) return;
+        const payload = S.parseCsvToImportPayload(text, dt.trim());
+        openMergePreviewModal(payload, file.name);
+      } else {
+        const parsed = JSON.parse(text);
+        openMergePreviewModal(parsed, file.name);
+      }
+    } catch (err) {
+      setStatus('Import failed: ' + (err && err.message ? err.message : 'Invalid file'));
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  // File System Access API local sync handoff (works with daily-refresh.mjs output!)
+  $('syncFileBtn').onclick = async () => {
+    if (typeof window.showOpenFilePicker === 'function') {
+      try {
+        const [handle] = await window.showOpenFilePicker({
+          types: [{ description: 'Viden Capital JSON Snapshot', accept: { 'application/json': ['.json'] } }]
+        });
+        const file = await handle.getFile();
+        const parsed = JSON.parse(await file.text());
+        openMergePreviewModal(parsed, file.name);
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    // Fallback to standard file input
+    $('importFile').click();
+  };
+
+  // Export Full JSON Backup
+  $('exportJsonBtn').onclick = () => {
+    const payload = {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      lists: state.lists,
+      records: Object.entries(state.data).map(([symbol, r]) => ({ symbol, ...r })),
+      savedViews: state.savedViews,
+      customColumns: state.customColumns,
+      settings: state.settings
+    };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+    a.download = `viden-capital-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    setStatus('Exported full local JSON backup.');
+  };
+
+  // Export Self-Contained Private Offline HTML Dossier (Zero Network Requests!)
+  $('exportHtmlBtn').onclick = () => {
+    const html = S.buildOfflineHtmlExport(state, M);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    a.download = `viden-capital-offline-${new Date().toISOString().slice(0, 10)}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    setStatus('Exported private self-contained offline HTML report (zero network requests).');
+  };
+
+  // -------------------------------------------------------------------------
+  // Master Render
+  // -------------------------------------------------------------------------
+  function renderAll() {
+    const allRows = (currentList().symbols || []).map(buildRow);
+    refreshAlerts(allRows);
+    renderMorningSummary(allRows);
+    renderControls(allRows);
+    const filtered = getFilteredRows();
+    renderWorkspace(allRows, filtered);
+  }
+
+  // Initial Boot
+  applyThemeAndOfflineUi();
+  renderAll();
+  if (boot.migratedFromV1) {
+    setStatus(`Migrated viden.capital.v1 safely (backup stored at ${boot.backupKey}).`);
+  } else if (boot.storageUnavailable) {
+    setStatus('Browser storage unavailable; export JSON to preserve session edits.');
+  }
+  maybeAutoRefreshWeekday();
+  setInterval(maybeAutoRefreshWeekday, 15 * 60 * 1000);
+})();
