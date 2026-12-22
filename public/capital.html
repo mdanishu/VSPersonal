@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Capital · Viden Strategy</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#152c40;font:14px system-ui,sans-serif}
+header{background:#10283d;color:white;padding:22px 5%;display:flex;align-items:center;gap:14px}
+header b{font: bold 21px Georgia}header a{margin-left:auto;color:#a3e2d2;text-decoration:none}
+main{width:92%;max-width:1470px;margin:36px auto}
+h1{font:normal 38px Georgia;margin:9px 0 18px}small,label{font-size:12px;letter-spacing:.04em;color:#556879}
+section,dialog{background:white;border:1px solid #d6dfdf;border-radius:13px;padding:18px;margin-bottom:18px}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}button,input,select,textarea,.file{font:inherit;padding:10px 13px;color:inherit;background:white;border:1px solid #cdd7da;border-radius:7px;max-width:100%}
+button,select,.file{cursor:pointer}button:hover,.file:hover{background:#edf6f5}
+button.active,button.primary{background:#12655d;color:white;border-color:#12655d}
+#cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:22px}
+strong{display:block;font:30px Georgia;margin-top:8px}#sheet{overflow:auto;max-height:61vh;border:1px solid #dde5e5;border-radius:10px}
+table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap;background:white;font-variant-numeric:tabular-nums}
+td,th{padding:14px 13px;text-align:right;border-bottom:1px solid #e3ebeb}
+th{position:sticky;top:0;background:#e8eeee;z-index:1;font-size:12px}
+th button,td button{border:0;background:none;padding:0;font-weight:600}
+td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:#f8faf9;z-index:1}
+th:first-child{z-index:2;background:#e8eeee}
+td:first-child button,.good{color:#086c59;font-weight:700}.warn{color:#a14c17}
+tr:hover td{background:#eef7f5}#filter{margin-left:auto;width:170px}
+p{line-height:1.55;color:#526879;overflow-wrap:anywhere}dialog{width:min(510px,94%);margin:auto;color:inherit}
+dialog::backdrop{background:#0d233c77}textarea{width:100%;min-height:130px}
+dialog input,dialog textarea{display:block;margin:5px 0 15px;width:100%}
+h2{font:26px Georgia}#status{min-height:21px}summary{cursor:pointer}
+@media(max-width:750px){#cards{grid-template-columns:repeat(2,1fr)}main{margin-top:22px}section{padding:12px;margin-bottom:4px}#filter{width:100%}#views{margin-top:16px}button,.file,select{padding:10px}header b{font-size:17px}td,th{padding:13px 10px}}
+</style>
+<header><b>Viden Strategy</b> / Capital <a href="/">Home ↗</a></header>
+<main>
+<small>INVESTMENT RESEARCH &nbsp; / &nbsp; LOCAL WORKSPACE</small>
+<h1>Watchlists</h1>
+<div class="row">
+<select id="lists" aria-label="Watchlist"></select>
+<button id="new">New list</button><button class="primary" id="add">+ Add symbols</button>
+<label class="file">Import JSON<input type="file" hidden id="upload" accept=".json"></label>
+<button id="save">Export all</button><button id="refresh">Refresh prices</button>
+</div>
+<div id="cards"></div>
+<div class="row" id="views"></div>
+<p id="status" role="status"></p>
+<div id="sheet"></div>
+<p>Saved only in this browser. Export before switching devices or clearing site data. Select a ticker to add a target or research note. Missing values appear as —.</p>
+<details><summary>Data sources and calculations</summary>
+<p>Import an array of dated records such as [{"symbol":"VST","date":"2026-12-16","price":130.27,"source":"Manual"}]. Imports merge into the selected list. Full exports include every list, target and note and can restore them in a new browser. Never import credentials or account numbers.</p>
+<p>Refresh uses the site's optional FMP connection for daily closes and technicals only. Valuation and financials use the latest imported snapshot, with its own date. A price refresh does not update those ratios. ATH must be a verified lifetime high. The P/E discount uses positive trailing and 5-year average multiples. RSI uses Wilder smoothing on up to 300 closes. Percentages are in percentage points. Target distance is price divided by target minus one. Indicators are for research.</p></details>
+</main>
+<dialog id="modal"><form id="form"><h2 id="heading"></h2><div id="fields"></div>
+<div class="row"><button class="primary">Save</button><button type="button" id="cancel">Cancel</button><button type="button" hidden id="remove">Remove from list</button></div></form></dialog>
+<script src="/capital.js"></script>
+</html>
