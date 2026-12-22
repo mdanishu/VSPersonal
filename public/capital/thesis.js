@@ -170,9 +170,123 @@
     };
   }
 
+  /**
+   * Parses a user-imported EIA JSON or CSV release locally, preserving strict unit separation
+   * (generationTWh vs installedSummerCapacityGW vs nonCoincidentPeakGW vs battery GW/GWh).
+   */
+  function parseEiaImport(rawText, filename) {
+    const text = String(rawText || '').trim();
+    if (!text) throw new Error('Empty EIA import file.');
+    const isJson = text.startsWith('{') || text.startsWith('[') || /\.json$/i.test(String(filename || ''));
+    let rows = [];
+    let meta = {};
+
+    if (isJson) {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        rows = parsed;
+      } else if (parsed && Array.isArray(parsed.annualSeries)) {
+        rows = parsed.annualSeries;
+        meta = parsed;
+      } else {
+        throw new Error('JSON must be an array of annual records or an object with annualSeries.');
+      }
+    } else {
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      if (lines.length < 2) throw new Error('CSV must include a header row and at least one year row.');
+      const headers = lines[0].split(',').map((h) => h.trim().toLowerCase().replace(/[^a-z0-9]+/g, ''));
+      const findCol = (aliases) => {
+        for (const a of aliases) {
+          const i = headers.indexOf(a);
+          if (i >= 0) return i;
+        }
+        return -1;
+      };
+      const iYear = findCol(['year', 'yr']);
+      const iTwh = findCol(['generationtwh', 'twh', 'netgenerationtwh']);
+      const iGw = findCol(['installedsummercapacitygw', 'capacitygw', 'installedgw']);
+      const iPeak = findCol(['noncoincidentpeakgw', 'peakdemandgw', 'peakgw']);
+      const iBatGw = findCol(['utilitybatterystoragegw', 'batterygw', 'storagegw']);
+      const iBatGwh = findCol(['utilitybatterystoragegwh', 'batterygwh', 'storagegwh']);
+      const iPlan = findCol(['plannedadditionsgw', 'plannedgw']);
+      const iStatus = findCol(['status']);
+      if (iYear < 0 || iTwh < 0) {
+        throw new Error('CSV must include year and generationTWh columns.');
+      }
+      for (let r = 1; r < lines.length; r += 1) {
+        const c = lines[r].split(',').map((x) => x.trim());
+        const year = Number(c[iYear]);
+        const generationTWh = Number(c[iTwh]);
+        if (!Number.isInteger(year) || year < 1990 || year > 2050) continue;
+        if (!Number.isFinite(generationTWh) || generationTWh <= 0) continue;
+        const optNum = (idx) => {
+          if (idx < 0 || !c[idx]) return null;
+          const v = Number(c[idx]);
+          return Number.isFinite(v) && v >= 0 ? v : null;
+        };
+        rows.push({
+          year,
+          status: iStatus >= 0 && /est/i.test(c[iStatus] || '') ? 'estimated' : 'reported',
+          generationTWh,
+          installedSummerCapacityGW: optNum(iGw),
+          nonCoincidentPeakGW: optNum(iPeak),
+          utilityBatteryStorageGW: optNum(iBatGw),
+          utilityBatteryStorageGWh: optNum(iBatGwh),
+          plannedAdditionsGW: optNum(iPlan)
+        });
+      }
+    }
+
+    const byYear = new Map(DEFAULT_EIA_DATA.annualSeries.map((r) => [r.year, { ...r }]));
+    let validCount = 0;
+    for (const row of rows) {
+      const yr = Number(row && row.year);
+      const twh = Number(row && row.generationTWh);
+      if (!Number.isInteger(yr) || yr < 1990 || yr > 2050 || !Number.isFinite(twh) || twh <= 0) continue;
+      const prev = byYear.get(yr) || {
+        year: yr,
+        status: 'reported',
+        generationTWh: twh,
+        installedSummerCapacityGW: 0,
+        nonCoincidentPeakGW: 0,
+        utilityBatteryStorageGW: 0,
+        utilityBatteryStorageGWh: 0,
+        plannedAdditionsGW: 0
+      };
+      byYear.set(yr, {
+        ...prev,
+        year: yr,
+        status: row.status === 'estimated' ? 'estimated' : 'reported',
+        generationTWh: twh,
+        installedSummerCapacityGW: Number.isFinite(Number(row.installedSummerCapacityGW)) && row.installedSummerCapacityGW !== null ? Number(row.installedSummerCapacityGW) : prev.installedSummerCapacityGW,
+        nonCoincidentPeakGW: Number.isFinite(Number(row.nonCoincidentPeakGW)) && row.nonCoincidentPeakGW !== null ? Number(row.nonCoincidentPeakGW) : prev.nonCoincidentPeakGW,
+        utilityBatteryStorageGW: Number.isFinite(Number(row.utilityBatteryStorageGW)) && row.utilityBatteryStorageGW !== null ? Number(row.utilityBatteryStorageGW) : prev.utilityBatteryStorageGW,
+        utilityBatteryStorageGWh: Number.isFinite(Number(row.utilityBatteryStorageGWh)) && row.utilityBatteryStorageGWh !== null ? Number(row.utilityBatteryStorageGWh) : prev.utilityBatteryStorageGWh,
+        plannedAdditionsGW: Number.isFinite(Number(row.plannedAdditionsGW)) && row.plannedAdditionsGW !== null ? Number(row.plannedAdditionsGW) : prev.plannedAdditionsGW
+      });
+      validCount += 1;
+    }
+
+    if (!validCount) {
+      throw new Error('No valid annual EIA rows found in file.');
+    }
+
+    const annualSeries = Array.from(byYear.values()).sort((a, b) => a.year - b.year);
+    return {
+      ...DEFAULT_EIA_DATA,
+      ...(meta.sourceAgency ? { sourceAgency: meta.sourceAgency } : {}),
+      ...(Array.isArray(meta.evidenceFor) ? { evidenceFor: meta.evidenceFor } : {}),
+      ...(Array.isArray(meta.evidenceAgainst) ? { evidenceAgainst: meta.evidenceAgainst } : {}),
+      ...(Array.isArray(meta.sourceReferences) ? { sourceReferences: meta.sourceReferences } : {}),
+      datasetVersion: `local-import-${new Date().toISOString().slice(0, 10)} (${validCount} yr rows)`,
+      annualSeries
+    };
+  }
+
   return {
     GROWTH_PATHS,
     DEFAULT_EIA_DATA,
-    projectTrajectory
+    projectTrajectory,
+    parseEiaImport
   };
 });

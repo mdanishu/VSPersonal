@@ -1273,8 +1273,114 @@
     return parts.join(' ');
   }
 
+  /**
+   * Computes Price / Free Cash Flow safely (suppressing negative or near-zero FCF).
+   * Uses marketCap / fcfDollar when both are positive, otherwise 100 / fcfYieldPct.
+   */
+  function computePriceToFcf(row) {
+    if (!row || typeof row !== 'object') return null;
+    if (isPos(row.marketCap) && isPos(row.fcfDollar)) {
+      return safeRatio(row.marketCap, row.fcfDollar, { minDen: 1e5, digits: 1 });
+    }
+    if (isPos(row.fcf) && row.fcf >= 0.05) {
+      return round(100 / row.fcf, 1);
+    }
+    return null;
+  }
+
+  /**
+   * Detects rating moves, meaningful forward P/E estimate shifts (>=10%), and score shifts
+   * strictly across distinct snapshot dates.
+   */
+  function detectResearchChanges(row) {
+    const events = [];
+    if (!row || typeof row !== 'object') return events;
+    const q = row.research || {};
+
+    if (
+      isFiniteNum(row.previousRating) &&
+      isFiniteNum(q.rating) &&
+      row.previousRatingDate &&
+      q.date &&
+      row.previousRatingDate !== q.date &&
+      Math.abs(q.rating - row.previousRating) >= 0.3
+    ) {
+      const diff = round(q.rating - row.previousRating, 1);
+      events.push({
+        type: 'rating_change',
+        severity: diff > 0 ? 'good' : 'warn',
+        date: q.date,
+        delta: diff,
+        summary: `Conviction rating moved ${row.previousRating.toFixed(1)} → ${q.rating.toFixed(1)} (${diff > 0 ? '+' : ''}${diff})`
+      });
+    }
+
+    if (
+      isPos(row.previousForward) &&
+      isPos(row.forward) &&
+      row.previousForwardDate &&
+      row.asOf &&
+      row.previousForwardDate !== row.asOf
+    ) {
+      const pctChange = round((row.forward / row.previousForward - 1) * 100, 1);
+      if (Math.abs(pctChange) >= 10) {
+        events.push({
+          type: 'estimate_shift',
+          severity: pctChange > 0 ? 'warn' : 'good',
+          date: row.asOf,
+          deltaPct: pctChange,
+          summary: `Forward P/E shifted ${row.previousForward.toFixed(1)}x → ${row.forward.toFixed(1)}x (${pctChange > 0 ? '+' : ''}${pctChange}%)`
+        });
+      }
+    }
+
+    if (
+      isFiniteNum(row.previousVidenScore) &&
+      isFiniteNum(row.videnScore) &&
+      row.previousScoreDate &&
+      row.date &&
+      row.previousScoreDate !== row.date
+    ) {
+      const diff = round(row.videnScore - row.previousVidenScore, 1);
+      if (Math.abs(diff) >= 4) {
+        events.push({
+          type: 'score_change',
+          severity: diff > 0 ? 'good' : 'warn',
+          date: row.date,
+          delta: diff,
+          summary: `Viden Score changed ${row.previousVidenScore.toFixed(0)} → ${row.videnScore.toFixed(0)} (${diff > 0 ? '+' : ''}${diff})`
+        });
+      }
+    }
+
+    return events;
+  }
+
+  /**
+   * Assigns sensible transparent default probability weights for either 6-case workbook models
+   * or 3-case Bear/Base/Bull models (sums to 100%).
+   */
+  function suggestScenarioWeights(scenarios) {
+    if (!Array.isArray(scenarios) || !scenarios.length) return [];
+    const n = scenarios.length;
+    if (n === 6) {
+      return [5, 15, 25, 30, 20, 5];
+    }
+    if (n === 3) {
+      return [25, 50, 25];
+    }
+    const raw = scenarios.map((sc) => {
+      const name = String(Array.isArray(sc) ? sc[0] : (sc && sc.name) || '').toLowerCase();
+      if (/severe|extreme|hyper|tail/.test(name)) return 10;
+      if (/base|central/.test(name)) return 40;
+      return 25;
+    });
+    const sum = raw.reduce((a, b) => a + b, 0) || 1;
+    return raw.map((w) => round((w / sum) * 100, 1));
+  }
+
   return {
-    version: 1,
+    version: 2,
     DEFAULT_SCORE_WEIGHTS,
     signedDrawdown,
     signedDrawdownPct,
@@ -1284,6 +1390,7 @@
     peDiscountPct,
     safeRatio,
     computeMarketCap,
+    computePriceToFcf,
     computeRange52wPositionPct,
     computeHistoricalPeStats,
     sma,
@@ -1298,12 +1405,14 @@
     parseZoneText,
     computeReferenceZones,
     detectZoneCrossings,
+    detectResearchChanges,
     computeVidenScore,
     explainMoveAndValuation,
     evaluateGrowthAtDiscount,
     runScenarioProjection,
     buildSensitivityMatrix,
     computeProbabilityWeighted,
+    suggestScenarioWeights,
     runDcf,
     runReverseDcf,
     generateDeterministicSummary

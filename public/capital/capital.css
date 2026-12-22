@@ -735,6 +735,7 @@ dialog.vc-dialog-wide {
   width: min(1080px, 96vw);
   max-height: 92vh;
   padding: 0;
+  overflow-x: hidden;
 }
 
 dialog::backdrop {
@@ -776,6 +777,14 @@ dialog::backdrop {
   border: 1px solid var(--vc-border);
   border-radius: 9px;
   padding: 14px;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.vc-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .vc-detail-card h3 {
@@ -822,6 +831,99 @@ dialog::backdrop {
   font-size: 12.5px;
   color: var(--vc-muted);
   margin: 6px 0;
+}
+
+/* Provenance & 52-Week Range Bar */
+.vc-prov-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.vc-range-wrap {
+  margin: 8px 0 10px;
+}
+
+.vc-range-track {
+  position: relative;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--vc-border);
+  margin: 6px 0;
+}
+
+.vc-range-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--vc-accent), var(--vc-gold));
+}
+
+.vc-range-dot {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--vc-navy);
+  border: 2px solid #ffffff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(10, 25, 47, 0.35);
+}
+
+[data-theme='dark'] .vc-range-dot {
+  background: var(--vc-gold);
+  border-color: var(--vc-navy);
+}
+
+.vc-tech-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.vc-tech-cell {
+  background: var(--vc-surface);
+  border: 1px solid var(--vc-border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vc-tech-cell small {
+  display: block;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  color: var(--vc-muted);
+  letter-spacing: 0.04em;
+}
+
+.vc-tech-cell strong {
+  font-size: 13px;
+  color: var(--vc-ink);
+}
+
+.vc-weight-input {
+  width: 58px;
+  min-height: 28px;
+  padding: 3px 6px;
+  font-size: 12px;
+  text-align: right;
+}
+
+.vc-compare-picker {
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--vc-border);
+  border-radius: 8px;
+  background: var(--vc-surface-alt);
+  margin-bottom: 12px;
 }
 
 /* Electricity Thesis Grid */

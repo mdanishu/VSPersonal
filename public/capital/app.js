@@ -28,6 +28,7 @@
   let searchText = '';
   let activeTag = '';
   let compareSymbols = [];
+  let compareFilter = '';
   let thesisData = T.DEFAULT_EIA_DATA;
   let thesisPathId = 'ai-electrification';
   let thesisCustomCagr = null;
@@ -36,9 +37,9 @@
 
   const VIEWS = {
     Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
-    Valuation: ['symbol', 'currency', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'ps', 'ev', 'asOf'],
-    'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'asOf', 'source'],
-    Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma200', 'gap', 'relVol', 'date'],
+    Valuation: ['symbol', 'currency', 'marketCap', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'priceFcf', 'ps', 'ev', 'asOf'],
+    'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'dividendYield', 'dilutionPct', 'asOf', 'source'],
+    Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'ytdReturn', 'date'],
     'Entry Levels': ['symbol', 'currency', 'price', 'initial', 'aggressive', 'liveZone', 'target', 'distance', 'risk', 'researchDate'],
     Research: ['symbol', 'rating', 'videnScore', 'signal', 'verdict', 'assessment', 'theme', 'researchDate'],
     Compare: [],
@@ -50,6 +51,7 @@
     symbol: { title: 'Symbol', type: 'symbol' },
     rank: { title: 'Rank', type: 'int' },
     currency: { title: 'CCY', type: 'text' },
+    marketCap: { title: 'Mkt Cap', type: 'mcap' },
     price: { title: 'Price', type: 'num' },
     dayMove: { title: '1D %', type: 'signedPct' },
     ath: { title: 'ATH', type: 'num' },
@@ -60,6 +62,7 @@
     discount: { title: 'P/E Disc', type: 'signedPct' },
     forward: { title: 'Fwd P/E', type: 'x' },
     peg: { title: 'PEG', type: 'num' },
+    priceFcf: { title: 'P/FCF', type: 'x' },
     ps: { title: 'P/S', type: 'x' },
     ev: { title: 'EV/EBITDA', type: 'x' },
     growth: { title: 'Rev YoY', type: 'signedPct' },
@@ -69,14 +72,21 @@
     fcf: { title: 'FCF Yield', type: 'pct' },
     debt: { title: 'Debt/EBITDA', type: 'x' },
     interestCoverage: { title: 'Int Cov', type: 'x' },
+    dividendYield: { title: 'Div Yield', type: 'pct' },
+    dilutionPct: { title: 'Share Chg', type: 'signedPct' },
     low52: { title: '52w Low', type: 'num' },
     high52: { title: '52w High', type: 'num' },
     rsi: { title: 'RSI-14', type: 'num1' },
     ma20: { title: 'SMA 20', type: 'num' },
     ma50: { title: 'SMA 50', type: 'num' },
+    ma100: { title: 'SMA 100', type: 'num' },
     ma200: { title: 'SMA 200', type: 'num' },
     gap: { title: 'vs 200D', type: 'signedPct' },
     relVol: { title: 'Rel Vol', type: 'x' },
+    m1Return: { title: '1M %', type: 'signedPct' },
+    ytdReturn: { title: 'YTD %', type: 'signedPct' },
+    y1Return: { title: '1Y %', type: 'signedPct' },
+    maxDd: { title: 'Win MaxDD', type: 'signedPct' },
     initial: { title: 'Initial (Snap)', type: 'text' },
     aggressive: { title: 'Aggressive (Snap)', type: 'text' },
     liveZone: { title: 'Recalc Zone', type: 'text' },
@@ -146,10 +156,36 @@
     r.off = M.signedDrawdownPct(r.price, r.validAth);
     r.upside = M.recoveryUpsidePct(r.price, r.validAth);
     r.discount = M.peDiscountPct(r.pe, r.pe5);
+    r.priceFcf = M.computePriceToFcf(r);
     r.gap = r.price > 0 && r.ma200 > 0 ? Number(((r.price / r.ma200 - 1) * 100).toFixed(2)) : null;
     r.distance = r.price > 0 && r.target > 0 ? Number(((r.price / r.target - 1) * 100).toFixed(2)) : null;
-    r.dayMove = r.price > 0 && r.previousClose > 0 ? Number(((r.price / r.previousClose - 1) * 100).toFixed(2)) : null;
+
+    // Compare strictly across valid distinct trading dates
+    const hasDistinctPrior = r.date && r.previousDate && r.date !== r.previousDate;
+    r.dayMove =
+      r.price > 0 && r.previousClose > 0 && hasDistinctPrior
+        ? Number(((r.price / r.previousClose - 1) * 100).toFixed(2))
+        : null;
+
+    // Derive full technicals from cached OHLCV when available
+    if (Array.isArray(r.ohlcv) && r.ohlcv.length >= 2) {
+      const derived = M.computeTechnicalSnapshot(r.ohlcv);
+      if (derived) {
+        if (r.ma20 == null) r.ma20 = derived.ma20;
+        if (r.ma100 == null) r.ma100 = derived.ma100;
+        if (!r.macd) r.macd = derived.macd;
+        if (!r.bollinger) r.bollinger = derived.bollinger;
+        if (r.relativeVolume == null) r.relativeVolume = derived.relativeVolume;
+        if (!r.returns) r.returns = derived.returns;
+        if (r.windowMaxDrawdownPct == null) r.windowMaxDrawdownPct = derived.windowMaxDrawdownPct;
+      }
+    }
+
     r.relVol = r.relativeVolume ?? null;
+    r.m1Return = r.returns && typeof r.returns.m1 === 'number' ? r.returns.m1 : null;
+    r.ytdReturn = r.returns && typeof r.returns.ytd === 'number' ? r.returns.ytd : null;
+    r.y1Return = r.returns && typeof r.returns.y1 === 'number' ? r.returns.y1 : null;
+    r.maxDd = typeof r.windowMaxDrawdownPct === 'number' ? r.windowMaxDrawdownPct : null;
 
     r.zonesInfo = M.computeReferenceZones(r);
     r.liveZone = r.zonesInfo.initial
@@ -158,9 +194,13 @@
 
     r.scoreInfo = M.computeVidenScore(r, state.settings.scoreWeights);
     r.videnScore = r.scoreInfo.score;
+    if (typeof r.videnScore === 'number' && state.data[sym]) {
+      state.data[sym].lastComputedScore = r.videnScore;
+    }
     r.gadInfo = M.evaluateGrowthAtDiscount(r, state.settings.fxRates);
     r.moveInfo = M.explainMoveAndValuation(r);
     r.crossings = M.detectZoneCrossings(r);
+    r.researchChanges = M.detectResearchChanges(r);
     return r;
   }
 
@@ -193,6 +233,21 @@
           added += 1;
         }
       }
+      for (const ch of r.researchChanges || []) {
+        const key = `chg:${ch.type}:${r.symbol}:${ch.date || dt}`;
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          state.alerts.unshift({
+            key,
+            date: ch.date || dt,
+            symbol: r.symbol,
+            severity: ch.severity || 'warn',
+            title: `${r.symbol} · ${ch.summary}`,
+            read: false
+          });
+          added += 1;
+        }
+      }
       if (r.moveInfo.estimateSignal === 'deteriorating') {
         const key = `est:${r.symbol}:${r.asOf || dt}`;
         if (!existingKeys.has(key)) {
@@ -209,7 +264,7 @@
         }
       }
     }
-    if (state.alerts.length > 60) state.alerts = state.alerts.slice(0, 60);
+    if (state.alerts.length > 80) state.alerts = state.alerts.slice(0, 80);
     if (added > 0) S.saveState(state);
     const unread = state.alerts.filter((a) => !a.read).length;
     $('alertsCount').textContent = String(unread);
@@ -243,7 +298,7 @@
       .filter((r) => {
         if (activeTag && !(Array.isArray(r.tags) && r.tags.includes(activeTag))) return false;
         if (q) {
-          const hay = [r.symbol, r.name, r.theme, r.historicalAlias, ...(r.tags || [])].join(' ').toUpperCase();
+          const hay = [r.symbol, r.name, r.theme, r.sector, r.historicalAlias, ...(r.tags || [])].join(' ').toUpperCase();
           if (!hay.includes(q)) return false;
         }
         const fn = SCREENS[activeScreen] || SCREENS.All;
@@ -254,8 +309,17 @@
   // -------------------------------------------------------------------------
   // Formatting Helpers
   // -------------------------------------------------------------------------
+  function formatMcap(val) {
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return '—';
+    if (val >= 1e12) return (val / 1e12).toFixed(2) + 'T';
+    if (val >= 1e9) return (val / 1e9).toFixed(1) + 'B';
+    if (val >= 1e6) return (val / 1e6).toFixed(0) + 'M';
+    return val.toFixed(0);
+  }
+
   function formatCell(val, type, row) {
     if (val === null || val === undefined || val === '') return '—';
+    if (type === 'mcap') return formatMcap(val);
     if (type === 'int') return typeof val === 'number' ? String(Math.round(val)) : String(val);
     if (type === 'num') return typeof val === 'number' ? val.toFixed(2) : String(val);
     if (type === 'num1') return typeof val === 'number' ? val.toFixed(1) : String(val);
@@ -271,10 +335,10 @@
 
   function cellTone(col, val) {
     if (typeof val !== 'number') return '';
-    if (col === 'dayMove') return val > 0 ? 'vc-num-good' : val < 0 ? 'vc-num-bad' : '';
+    if (col === 'dayMove' || col === 'ytdReturn' || col === 'm1Return' || col === 'y1Return') return val > 0 ? 'vc-num-good' : val < 0 ? 'vc-num-bad' : '';
     if (col === 'discount') return val >= 20 ? 'vc-num-good' : val <= -15 ? 'vc-num-warn' : '';
     if (col === 'distance') return val <= 0 ? 'vc-num-good' : '';
-    if (col === 'off') return val <= -25 ? 'vc-num-warn' : '';
+    if (col === 'off' || col === 'maxDd') return val <= -25 ? 'vc-num-warn' : '';
     if (col === 'rsi') return val < 35 ? 'vc-num-good' : val > 70 ? 'vc-num-warn' : '';
     if (col === 'videnScore') return val >= 70 ? 'vc-num-good' : val < 45 ? 'vc-num-warn' : '';
     return '';
@@ -297,6 +361,11 @@
     const targetHitCount = allRows.filter((r) => r.distance !== null && r.distance <= 0).length;
     const gadCount = allRows.filter((r) => r.gadInfo.passed).length;
     const deterioratingCount = allRows.filter((r) => r.moveInfo.estimateSignal === 'deteriorating').length;
+    const changedScoresCount = allRows.filter((r) => (r.researchChanges || []).length > 0).length;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const upcomingEarnings = allRows
+      .filter((r) => r.earningsDate && S.isIsoDate(r.earningsDate) && r.earningsDate >= todayIso)
+      .sort((a, b) => a.earningsDate.localeCompare(b.earningsDate));
 
     const kpis = [
       {
@@ -312,12 +381,12 @@
       {
         label: '3 · Valuation & Estimates',
         value: `${gadCount} screen pass`,
-        sub: `Growth at Discount · ${deterioratingCount} fwd P/E > trailing alert(s)`
+        sub: `Growth at Discount · ${deterioratingCount} fwd>trailing · ${changedScoresCount} score/rating shift(s)`
       },
       {
-        label: '4 · Research Depth',
+        label: '4 · Research Depth & Calendar',
         value: `${allRows.filter((r) => r.research?.dive?.length).length} deep dives`,
-        sub: `${allRows.filter((r) => r.research?.scenarios?.length).length} modeled · ${allRows.filter((r) => !r.scoreInfo.withheld).length} scored`
+        sub: `${allRows.filter((r) => r.research?.scenarios?.length).length} modeled · ${upcomingEarnings.length} upcoming earnings`
       }
     ];
 
@@ -327,7 +396,7 @@
       kpiBox.append(card);
     }
 
-    // 3 Highlight Boxes: Biggest Movers, Zone Crossings, Estimate & Stale Watch
+    // 3 Highlight Boxes: Biggest Movers, Zone Crossings, Estimate / Score / Earnings Watch
     const movers = allRows
       .filter((r) => typeof r.dayMove === 'number')
       .slice()
@@ -346,14 +415,14 @@
         li.append(
           btn,
           document.createTextNode(
-            ` ${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}% (${r.currency} ${r.price.toFixed(2)})`
+            ` ${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}% (${r.currency} ${r.price.toFixed(2)} · vs ${r.previousDate})`
           )
         );
         ul.append(li);
       }
       b1.append(ul);
     } else {
-      b1.append(el('div', 'vc-muted', 'Refresh prices or load demo to compare distinct daily closes.'));
+      b1.append(el('div', 'vc-muted', 'Refresh prices or load demo to compare valid distinct trading closes.'));
     }
 
     const crossings = allRows.filter((r) => r.crossings.length > 0 || SCREENS['In Initial Zone'](r)).slice(0, 4);
@@ -375,29 +444,32 @@
       b2.append(el('div', 'vc-muted', 'No symbols currently inside a verified buy zone or personal target.'));
     }
 
-    const estWatch = allRows
-      .filter((r) => r.moveInfo.estimateSignal === 'deteriorating' || r.athInvalidated || r.splitWarning)
-      .slice(0, 4);
+    const watchItems = [];
+    for (const r of allRows) {
+      if (r.splitWarning) watchItems.push({ sym: r.symbol, text: 'Split requires review' });
+      else if (r.athInvalidated) watchItems.push({ sym: r.symbol, text: 'Imported ATH exceeded' });
+      else if (r.researchChanges && r.researchChanges.length) watchItems.push({ sym: r.symbol, text: r.researchChanges[0].summary });
+      else if (r.moveInfo.estimateSignal === 'deteriorating') watchItems.push({ sym: r.symbol, text: `Fwd P/E (${r.forward}x) > Trailing (${r.pe}x)` });
+    }
+    for (const r of upcomingEarnings.slice(0, 2)) {
+      watchItems.push({ sym: r.symbol, text: `Upcoming earnings ${r.earningsDate}` });
+    }
+
     const b3 = el('div', 'vc-brief-box');
-    b3.append(el('h3', '', 'Estimate Health & Data Flags'));
-    if (estWatch.length) {
+    b3.append(el('h3', '', 'Scores, Estimates & Upcoming Earnings'));
+    if (watchItems.length) {
       const ul = el('ul', 'vc-brief-list');
-      for (const r of estWatch) {
+      for (const w of watchItems.slice(0, 4)) {
         const li = el('li');
-        const btn = el('button', '', r.symbol);
+        const btn = el('button', '', w.sym);
         btn.type = 'button';
-        btn.onclick = () => openCompanyDetail(r.symbol);
-        const flag = r.splitWarning
-          ? 'Split requires review'
-          : r.athInvalidated
-            ? 'Imported ATH exceeded'
-            : `Fwd P/E (${r.forward}x) > Trailing (${r.pe}x)`;
-        li.append(btn, document.createTextNode(' · ' + flag));
+        btn.onclick = () => openCompanyDetail(w.sym);
+        li.append(btn, document.createTextNode(' · ' + w.text));
         ul.append(li);
       }
       b3.append(ul);
     } else {
-      b3.append(el('div', 'vc-muted', 'No deteriorating forward-vs-trailing P/E flags or split alerts in this list.'));
+      b3.append(el('div', 'vc-muted', 'No score shifts, deteriorating P/E alerts, or upcoming earnings dates recorded.'));
     }
 
     hiBox.append(b1, b2, b3);
@@ -691,10 +763,30 @@
     const validSelected = compareSymbols.filter((s) => allRows.some((r) => r.symbol === s)).slice(0, 10);
     compareSymbols = validSelected;
 
-    const picker = el('div', 'vc-row');
-    picker.style.marginBottom = '12px';
-    picker.append(el('span', 'vc-eyebrow', 'Select 2–10 instruments:'));
-    for (const r of allRows.slice(0, 30)) {
+    const topRow = el('div', 'vc-between');
+    topRow.style.marginBottom = '8px';
+    topRow.append(el('span', 'vc-eyebrow', `Select 2–10 instruments (${compareSymbols.length}/10 selected · ${allRows.length} available)`));
+    const filterInp = el('input', 'vc-input');
+    filterInp.type = 'search';
+    filterInp.placeholder = 'Filter symbols to compare...';
+    filterInp.value = compareFilter;
+    filterInp.style.minHeight = '32px';
+    filterInp.style.width = '200px';
+    filterInp.oninput = (e) => {
+      compareFilter = e.target.value;
+      renderAll();
+    };
+    topRow.append(filterInp);
+    box.append(topRow);
+
+    const picker = el('div', 'vc-row vc-compare-picker');
+    const fq = compareFilter.trim().toUpperCase();
+    const candidates = allRows.filter((r) => {
+      if (compareSymbols.includes(r.symbol)) return true;
+      if (!fq) return true;
+      return `${r.symbol} ${r.name} ${r.theme}`.toUpperCase().includes(fq);
+    });
+    for (const r of candidates) {
       const selected = compareSymbols.includes(r.symbol);
       const btn = el('button', 'vc-btn vc-pill' + (selected ? ' active' : ''), r.symbol);
       btn.type = 'button';
@@ -713,23 +805,48 @@
       return;
     }
 
+    const distinctSectors = Array.from(new Set(pickedRows.map((r) => r.scoreInfo.sectorProfile).filter(Boolean)));
+    const distinctCcys = Array.from(new Set(pickedRows.map((r) => r.currency || 'USD')));
+    const sameSector = distinctSectors.length <= 1;
+    const parity = el('div', 'vc-row');
+    parity.style.marginBottom = '10px';
+    parity.append(
+      el(
+        'span',
+        'vc-badge ' + (sameSector ? 'vc-badge-good' : 'vc-badge-warn'),
+        sameSector
+          ? `Sector-matched peers (${distinctSectors[0] || 'General Equity'})`
+          : `Mixed sectors (${distinctSectors.join(' vs ')}) — leverage & margin comparisons are sector-sensitive`
+      ),
+      el(
+        'span',
+        'vc-badge ' + (distinctCcys.length <= 1 ? '' : 'vc-badge-warn'),
+        distinctCcys.length <= 1 ? `Currency: ${distinctCcys[0]}` : `Mixed currencies: ${distinctCcys.join(' / ')} (local units shown)`
+      )
+    );
+    box.append(parity);
+
     const metrics = [
       { key: 'currency', label: 'Currency', type: 'text', dir: 0 },
       { key: 'theme', label: 'Theme / Sector', type: 'text', dir: 0 },
+      { key: 'marketCap', label: 'Market Cap', type: 'mcap', dir: 0 },
       { key: 'price', label: 'Last Close', type: 'num', dir: 0 },
       { key: 'off', label: 'Drawdown off ATH', type: 'signedPct', dir: 0 },
-      { key: 'pe', label: 'Trailing P/E', type: 'x', dir: -1 },
-      { key: 'forward', label: 'Forward P/E', type: 'x', dir: -1 },
+      { key: 'pe', label: 'Trailing P/E', type: 'x', dir: -1, sectorSensitive: true },
+      { key: 'forward', label: 'Forward P/E', type: 'x', dir: -1, sectorSensitive: true },
       { key: 'discount', label: 'P/E Discount vs 5Y', type: 'signedPct', dir: 1 },
       { key: 'peg', label: 'PEG', type: 'num', dir: -1 },
+      { key: 'priceFcf', label: 'Price / FCF', type: 'x', dir: -1 },
       { key: 'growth', label: 'Revenue YoY', type: 'signedPct', dir: 1 },
       { key: 'epsGrowth', label: 'EPS YoY', type: 'signedPct', dir: 1 },
-      { key: 'margin', label: 'Operating Margin', type: 'pct', dir: 1 },
+      { key: 'margin', label: 'Operating Margin', type: 'pct', dir: 1, sectorSensitive: true },
       { key: 'roic', label: 'ROIC', type: 'pct', dir: 1 },
       { key: 'fcf', label: 'FCF Yield', type: 'pct', dir: 1 },
-      { key: 'debt', label: 'Debt/EBITDA', type: 'x', dir: -1 },
+      { key: 'debt', label: 'Debt/EBITDA', type: 'x', dir: -1, sectorSensitive: true },
+      { key: 'dividendYield', label: 'Dividend Yield', type: 'pct', dir: 0 },
+      { key: 'ytdReturn', label: 'YTD Return', type: 'signedPct', dir: 1 },
       { key: 'rsi', label: 'RSI-14', type: 'num1', dir: 0 },
-      { key: 'videnScore', label: 'Viden Score /100', type: 'score', dir: 1 },
+      { key: 'videnScore', label: 'Viden Score /100 (Sector-Calibrated)', type: 'score', dir: 1 },
       { key: 'rating', label: 'Snapshot Rating /10', type: 'num1', dir: 1 }
     ];
 
@@ -750,9 +867,10 @@
     for (const m of metrics) {
       const tr = tb.insertRow();
       tr.append(el('td', '', m.label));
+      const highlightAllowed = m.dir !== 0 && (sameSector || !m.sectorSensitive);
       const nums = pickedRows.map((r) => (typeof r[m.key] === 'number' ? r[m.key] : null)).filter((v) => v !== null);
-      const best = nums.length >= 2 && m.dir !== 0 ? (m.dir > 0 ? Math.max(...nums) : Math.min(...nums)) : null;
-      const worst = nums.length >= 2 && m.dir !== 0 ? (m.dir > 0 ? Math.min(...nums) : Math.max(...nums)) : null;
+      const best = highlightAllowed && nums.length >= 2 ? (m.dir > 0 ? Math.max(...nums) : Math.min(...nums)) : null;
+      const worst = highlightAllowed && nums.length >= 2 ? (m.dir > 0 ? Math.min(...nums) : Math.max(...nums)) : null;
       for (const r of pickedRows) {
         const td = tr.insertCell();
         const val = r[m.key];
@@ -764,7 +882,13 @@
     wrap.append(tbl);
     box.append(
       wrap,
-      el('p', 'vc-chart-legend', 'Green highlights strongest relative peer value; amber flags weakest. Compare across matching sectors and currencies carefully.')
+      el(
+        'p',
+        'vc-chart-legend',
+        sameSector
+          ? 'Green highlights strongest relative peer value; amber flags weakest across this matched sector group.'
+          : 'Sector-sensitive multiples (P/E, Margin, Debt/EBITDA) suppress peer highlighting across mixed sectors; Viden Score /100 applies sector-calibrated thresholds.'
+      )
     );
   }
 
@@ -801,7 +925,7 @@
     const topBar = el('div', 'vc-between');
     const titleWrap = el('div');
     titleWrap.append(
-      el('div', 'vc-eyebrow', `${thesisData.sourceAgency || 'U.S. EIA'} · Sector Thesis Stress Test`),
+      el('div', 'vc-eyebrow', `${thesisData.sourceAgency || 'U.S. EIA'} · Sector Thesis Stress Test · ${thesisData.datasetVersion || 'reference'}`),
       el('h2', '', 'U.S. Electricity Buildout vs. 2030 Trajectories')
     );
 
@@ -847,7 +971,29 @@
       }
     };
 
-    controls.append(sel, customInp, fetchBtn);
+    const importLbl = el('label', 'vc-file-btn vc-btn-sm', 'Import EIA CSV/JSON');
+    importLbl.tabIndex = 0;
+    const eiaFile = document.createElement('input');
+    eiaFile.type = 'file';
+    eiaFile.accept = '.csv,.json';
+    eiaFile.hidden = true;
+    eiaFile.onchange = async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        const parsed = T.parseEiaImport(await f.text(), f.name);
+        thesisData = parsed;
+        setStatus(`Imported local EIA series (${parsed.datasetVersion}).`);
+        renderAll();
+      } catch (err) {
+        setStatus('EIA import failed: ' + (err && err.message ? err.message : 'Invalid file'));
+      } finally {
+        e.target.value = '';
+      }
+    };
+    importLbl.append(eiaFile);
+
+    controls.append(sel, customInp, fetchBtn, importLbl);
     topBar.append(titleWrap, controls);
     box.append(topBar);
 
@@ -882,6 +1028,30 @@
     C.renderThesisChart(chartBox, series, traj);
     box.append(chartBox);
 
+    // Structured Annual Observations Table (strictly separated TWh, GW, Peak GW, Storage GW/GWh, Planned GW)
+    const obsDet = el('details', 'vc-chart-table-wrap');
+    obsDet.append(el('summary', '', `View EIA annual observations table (${series.length} years · TWh / GW / GWh separated)`));
+    const obsTbl = el('table', 'vc-mini-table');
+    obsTbl.innerHTML = '<thead><tr><th>Year</th><th>Status</th><th>Generation (TWh)</th><th>Installed (GW)</th><th>Summer Peak (GW)</th><th>Battery Power (GW)</th><th>Battery Energy (GWh)</th><th>Planned Add (GW)</th></tr></thead>';
+    const otb = obsTbl.createTBody();
+    for (const row of series) {
+      const tr = otb.insertRow();
+      tr.append(
+        el('td', '', row.year),
+        el('td', '', row.status),
+        el('td', '', row.generationTWh.toLocaleString()),
+        el('td', '', row.installedSummerCapacityGW ? row.installedSummerCapacityGW.toLocaleString() : '—'),
+        el('td', '', row.nonCoincidentPeakGW ? row.nonCoincidentPeakGW.toLocaleString() : '—'),
+        el('td', '', row.utilityBatteryStorageGW != null ? row.utilityBatteryStorageGW : '—'),
+        el('td', '', row.utilityBatteryStorageGWh != null ? row.utilityBatteryStorageGWh : '—'),
+        el('td', '', row.plannedAdditionsGW != null ? row.plannedAdditionsGW : '—')
+      );
+    }
+    const obsWrap = el('div', 'vc-table-scroll');
+    obsWrap.append(obsTbl);
+    obsDet.append(obsWrap);
+    box.append(obsDet);
+
     // Evidence For & Against
     const evGrid = el('div', 'vc-evidence-grid');
     const mkEvCard = (heading, list, badgeCls) => {
@@ -905,7 +1075,7 @@
     );
     box.append(evGrid);
 
-    // Sources & Table
+    // Sources
     const srcDiv = el('div', 'vc-chart-legend');
     srcDiv.style.marginTop = '12px';
     srcDiv.textContent = 'Sources: ';
@@ -1012,17 +1182,12 @@
 
     const content = el('div', 'vc-detail-body');
 
-    // 1. Price vs Earnings & Deterministic Summary
+    // 1. Price vs Earnings, Provenance Strip & Deterministic Summary
     const summaryCard = el('div', 'vc-detail-card');
     summaryCard.style.marginBottom = '14px';
     summaryCard.append(
       el('div', 'vc-eyebrow', 'Deterministic Zero-Cost Research Brief (No LLM)'),
-      el('p', '', M.generateDeterministicSummary(r)),
-      el(
-        'div',
-        'vc-row',
-        ''
-      )
+      el('p', '', M.generateDeterministicSummary(r))
     );
     const q3Box = el('div', '');
     q3Box.style.marginTop = '8px';
@@ -1031,10 +1196,35 @@
       document.createTextNode(' ' + r.moveInfo.valuationDriver + ' ' + r.moveInfo.estimateNote)
     );
     summaryCard.append(q3Box);
+
+    // Per-Field Provenance & Data Quality Strip
+    const provStrip = el('div', 'vc-prov-strip');
+    provStrip.append(
+      el('span', 'vc-badge', `Price: ${r.priceSource || 'Import'} (${r.date || 'n/a'} · Reported)`),
+      el('span', 'vc-badge', `Metrics: ${r.source || 'Import'} (${r.asOf || 'n/a'} · Reported/Est)`),
+      el('span', 'vc-badge', `Coverage: ${r.scoreInfo.coveragePct}%`)
+    );
+    if (r.retrievedAt) {
+      provStrip.append(el('span', 'vc-badge', `Retrieved: ${String(r.retrievedAt).slice(0, 16).replace('T', ' ')} UTC`));
+    }
+    if (r.asOf && isStaleDate(r.asOf, 45)) {
+      provStrip.append(el('span', 'vc-badge vc-badge-warn', 'Stale fundamentals (>45d)'));
+    }
+    if (r.athInvalidated) {
+      provStrip.append(el('span', 'vc-badge vc-badge-bad', 'Imported ATH exceeded — re-verify'));
+    }
+    if (r.splitWarning) {
+      provStrip.append(el('span', 'vc-badge vc-badge-bad', r.splitWarning));
+    }
+    if (r.earningsDate) {
+      provStrip.append(el('span', 'vc-badge vc-badge-good', `Earnings: ${r.earningsDate} (Manual/Import)`));
+    }
+    summaryCard.append(provStrip);
+
     if (r.note) {
       const np = el('p', '');
       np.style.marginTop = '8px';
-      np.append(el('strong', '', 'Personal Note: '), document.createTextNode(r.note));
+      np.append(el('strong', '', 'Personal Note (Manual): '), document.createTextNode(r.note));
       summaryCard.append(np);
     }
     content.append(summaryCard);
@@ -1055,6 +1245,52 @@
     vCard.append(vChart);
     chartGrid.append(pCard, vCard);
     content.append(chartGrid);
+
+    // 2b. Technicals, 52-Week Range & Period Returns Card
+    const techCard = el('div', 'vc-detail-card');
+    techCard.style.marginBottom = '14px';
+    techCard.append(el('h3', '', 'Technical Indicators, 52-Week Range & Period Returns (Calculated)'));
+    const pos52 = M.computeRange52wPositionPct(r.price, r.low52, r.high52);
+    if (pos52 !== null) {
+      const rw = el('div', 'vc-range-wrap');
+      const rHead = el('div', 'vc-between');
+      rHead.style.fontSize = '12px';
+      rHead.append(
+        el('span', 'vc-muted', `52W Low: ${r.currency} ${r.low52.toFixed(2)}`),
+        el('strong', '', `52-Week Position: ${pos52}%`),
+        el('span', 'vc-muted', `52W High: ${r.currency} ${r.high52.toFixed(2)}`)
+      );
+      const track = el('div', 'vc-range-track');
+      const fill = el('div', 'vc-range-fill');
+      fill.style.width = `${Math.max(0, Math.min(100, pos52))}%`;
+      const dot = el('div', 'vc-range-dot');
+      dot.style.left = `${Math.max(0, Math.min(100, pos52))}%`;
+      track.append(fill, dot);
+      rw.append(rHead, track);
+      techCard.append(rw);
+    }
+    const techGrid = el('div', 'vc-tech-grid');
+    const techCells = [
+      ['SMA 20 / 50', `${r.ma20 != null ? r.ma20.toFixed(1) : '—'} / ${r.ma50 != null ? r.ma50.toFixed(1) : '—'}`],
+      ['SMA 100 / 200', `${r.ma100 != null ? r.ma100.toFixed(1) : '—'} / ${r.ma200 != null ? r.ma200.toFixed(1) : '—'}`],
+      ['Wilder RSI-14', r.rsi != null ? r.rsi.toFixed(1) : '—'],
+      ['MACD (12/26/9)', r.macd ? `${r.macd.macdLine.toFixed(2)} / ${r.macd.signalLine.toFixed(2)} (${r.macd.histogram >= 0 ? '+' : ''}${r.macd.histogram.toFixed(2)})` : '—'],
+      ['Bollinger %B', r.bollinger ? `${r.bollinger.percentB}% (BW ${r.bollinger.bandwidthPct}%)` : '—'],
+      ['Rel Vol (20D)', r.relVol != null ? `${r.relVol.toFixed(2)}x` : '—'],
+      ['Market Cap', r.marketCap ? `${r.currency} ${formatMcap(r.marketCap)}` : '—'],
+      ['Price / FCF', r.priceFcf != null ? `${r.priceFcf.toFixed(1)}x` : '—'],
+      ['1W / 1M Ret', `${formatCell(r.returns?.w1, 'signedPct')} / ${formatCell(r.returns?.m1, 'signedPct')}`],
+      ['3M / 6M Ret', `${formatCell(r.returns?.m3, 'signedPct')} / ${formatCell(r.returns?.m6, 'signedPct')}`],
+      ['YTD / 1Y Ret', `${formatCell(r.returns?.ytd, 'signedPct')} / ${formatCell(r.returns?.y1, 'signedPct')}`],
+      ['Win Max DD', formatCell(r.maxDd, 'signedPct')]
+    ];
+    for (const [lbl, val] of techCells) {
+      const c = el('div', 'vc-tech-cell');
+      c.append(el('small', '', lbl), el('strong', '', val));
+      techGrid.append(c);
+    }
+    techCard.append(techGrid);
+    content.append(techCard);
 
     // 3. Viden Score Breakdown + Entry Zones + Growth-at-Discount Audit
     const analyticsGrid = el('div', 'vc-detail-grid');
@@ -1125,7 +1361,9 @@
         })()
       );
     }
-    zCard.append(gadTbl);
+    const gadWrap = el('div', 'vc-table-scroll');
+    gadWrap.append(gadTbl);
+    zCard.append(gadWrap);
     analyticsGrid.append(scCard, zCard);
     content.append(analyticsGrid);
 
@@ -1182,7 +1420,7 @@
         dCard.append(el('h3', '', `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'} (Imported Judgment)`));
         for (const [secTitle, secBody] of q.dive) {
           const det = el('details');
-          det.open = /overview|moat|opposing|catalyst|risk/i.test(secTitle);
+          det.open = /overview|summary|moat|opposing|catalyst|risk|bull|bear/i.test(secTitle);
           det.style.marginBottom = '8px';
           const sum = el('summary', '', secTitle);
           sum.style.fontWeight = '600';
@@ -1195,6 +1433,17 @@
       if (Array.isArray(q.scores) && q.scores.length) {
         const sCard = el('div', 'vc-detail-card');
         sCard.append(el('h3', '', `Imported Scorecard · ${q.date || 'Snapshot'} (Imported Judgment)`));
+        if (q.scorecardSummary) {
+          const sumRow = el('div', 'vc-row');
+          sumRow.style.marginBottom = '10px';
+          if (q.scorecardSummary.average != null) {
+            sumRow.append(el('span', 'vc-badge vc-badge-good', `10-Criterion Avg: ${q.scorecardSummary.average} / 10`));
+          }
+          if (q.scorecardSummary.convictionRating != null) {
+            sumRow.append(el('span', 'vc-badge', `Master Conviction: ${q.scorecardSummary.convictionRating} / 10`));
+          }
+          sCard.append(sumRow);
+        }
         for (const [crit, val] of q.scores) {
           const rowDiv = el('div');
           rowDiv.style.marginBottom = '7px';
@@ -1225,21 +1474,68 @@
     const q = r.research || {};
     const importedScenarios = Array.isArray(q.scenarios) ? q.scenarios : [];
 
-    container.append(
+    const labHeader = el('div', 'vc-between');
+    const labTitle = el('div');
+    labTitle.append(
       el('div', 'vc-eyebrow', 'Question 4 · What Assumptions Justify Buying at This Price?'),
       el('h3', '', 'Scenario Lab, Sensitivity Matrix, DCF & Reverse DCF')
     );
+    const fxSyncBtn = el('button', 'vc-btn vc-btn-sm', 'Sync ECB FX');
+    fxSyncBtn.type = 'button';
+    fxSyncBtn.onclick = async () => {
+      if (state.settings.offlineMode) return setStatus('Offline Mode active; using local FX table.');
+      try {
+        const res = await fetch('/api/capital/fx');
+        if (res.ok) {
+          const fxPayload = await res.json();
+          if (fxPayload && fxPayload.ratesToUsd) {
+            state.settings.fxRates = { ...state.settings.fxRates, ...fxPayload.ratesToUsd };
+            S.saveState(state);
+            if (inputs.fxToUsd && state.settings.fxRates[r.currency]) {
+              inputs.fxToUsd.value = String(state.settings.fxRates[r.currency]);
+              recomputeLab();
+            }
+            setStatus(`FX updated from ${fxPayload.source}${fxPayload.asOfDate ? ' (' + fxPayload.asOfDate + ')' : ''}.`);
+          }
+        }
+      } catch {
+        setStatus('Unable to reach /api/capital/fx; keeping local FX rates.');
+      }
+    };
+    labHeader.append(labTitle, fxSyncBtn);
+    container.append(labHeader);
 
-    // Imported FY2030 Cases (kept intact + Clone buttons!)
+    // Imported FY2030 Cases (kept intact + Clone buttons + Editable Probability Weights!)
     if (importedScenarios.length) {
-      const sub = el('p', 'vc-muted', `Imported FY2030 Cases (${q.date || 'Snapshot'} — immutable imported judgments; click Clone to test your own assumptions):`);
+      const sub = el('p', 'vc-muted', `Imported FY2030 Cases (${q.date || 'Snapshot'} — immutable imported judgments; adjust probabilities or click Clone to customize):`);
       const tbl = el('table', 'vc-mini-table');
-      tbl.innerHTML = '<thead><tr><th>Case</th><th>Rev ($B)</th><th>Net Margin</th><th>EPS</th><th>Exit P/E</th><th>Target</th><th>Action</th></tr></thead>';
+      tbl.innerHTML = '<thead><tr><th>Case</th><th>Rev ($B)</th><th>Net Margin</th><th>EPS</th><th>Exit P/E</th><th>Target</th><th>Prob %</th><th>Action</th></tr></thead>';
       const tb = tbl.createTBody();
-      const probRows = [];
-      for (const sc of importedScenarios) {
+      const defaultWeights = M.suggestScenarioWeights(importedScenarios);
+      const weightInputs = [];
+      const pwOut = el('p', 'vc-chart-legend');
+
+      const recomputeImportedPw = () => {
+        const rowsForPw = importedScenarios.map((sc, idx) => ({
+          name: sc[0],
+          targetPrice: sc[5],
+          currentPrice: r.price,
+          horizonYears: 4,
+          weightPct: Number(weightInputs[idx].value) || 0
+        }));
+        const pw = M.computeProbabilityWeighted(rowsForPw);
+        if (pw.valid) {
+          pwOut.textContent =
+            `Probability-Weighted (${importedScenarios.length} cases · sum ${pw.weightSum}%): Expected Target ${r.currency} ${pw.expectedTargetPrice.toFixed(2)}` +
+            (pw.expectedReturnPct != null ? ` (${pw.expectedReturnPct > 0 ? '+' : ''}${pw.expectedReturnPct}% total · ${pw.expectedCagrPct}% CAGR)` : '') +
+            (pw.normalizedWarning ? ` · ${pw.normalizedWarning}` : '');
+        } else {
+          pwOut.textContent = pw.error || 'Enter positive probability weights.';
+        }
+      };
+
+      importedScenarios.forEach((sc, idx) => {
         const [name, revB, marginFrac, eps, exitPe, target] = sc;
-        probRows.push({ name, targetPrice: target, currentPrice: r.price, horizonYears: 4, weightPct: /base/i.test(name) ? 50 : 25 });
         const tr = tb.insertRow();
         tr.append(
           el('td', '', name),
@@ -1249,33 +1545,41 @@
           el('td', '', exitPe != null ? Number(exitPe).toFixed(1) + 'x' : '—'),
           el('td', '', target != null ? Number(target).toFixed(2) : '—')
         );
+        const tdW = tr.insertCell();
+        const wInp = el('input', 'vc-input vc-weight-input');
+        wInp.type = 'number';
+        wInp.min = '0';
+        wInp.max = '100';
+        wInp.step = '5';
+        wInp.value = String(defaultWeights[idx] ?? 0);
+        wInp.setAttribute('aria-label', `Probability weight for ${name}`);
+        wInp.oninput = recomputeImportedPw;
+        weightInputs.push(wInp);
+        tdW.append(wInp);
+
         const tdAct = tr.insertCell();
         const bClone = el('button', 'vc-btn vc-btn-sm', 'Clone');
         bClone.type = 'button';
         bClone.onclick = () => {
           const impliedSharesM = revB > 0 && marginFrac > 0 && eps > 0 ? (revB * marginFrac * 1000) / eps : 250;
+          const baseRev = r.sec?.ttm?.revenue > 0 ? Number((r.sec.ttm.revenue / 1e9).toFixed(2)) : revB > 0 ? Number((revB / Math.pow(1.1, 4)).toFixed(2)) : 10;
+          const impliedCagr = baseRev > 0 && revB > 0 ? Number(((Math.pow(revB / baseRev, 0.25) - 1) * 100).toFixed(1)) : 10;
+          slotSelect.value = /bull/i.test(name) ? 'Bull' : /bear/i.test(name) ? 'Bear' : /base/i.test(name) ? 'Base' : 'Custom';
+          customNameInput.value = `My ${name}`;
           fillInputs({
-            baseRevenueB: revB > 0 ? Number((revB / Math.pow(1.1, 4)).toFixed(2)) : 10,
-            revenueCagrPct: 10,
+            baseRevenueB: baseRev,
+            revenueCagrPct: impliedCagr,
             exitNetMarginPct: marginFrac > 0 ? Number((marginFrac * 100).toFixed(1)) : 18,
             dilutedSharesM: Number(impliedSharesM.toFixed(1)),
             exitPe: exitPe || 20
           });
         };
         tdAct.append(bClone);
-      }
-      container.append(sub, tbl);
-
-      const pw = M.computeProbabilityWeighted(probRows.slice(0, 3));
-      if (pw.valid) {
-        container.append(
-          el(
-            'p',
-            'vc-chart-legend',
-            `Probability-Weighted (25/50/25 Bear/Base/Bull): Expected Target ${r.currency} ${pw.expectedTargetPrice.toFixed(2)} (${pw.expectedReturnPct > 0 ? '+' : ''}${pw.expectedReturnPct}% total · ${pw.expectedCagrPct}% CAGR).`
-          )
-        );
-      }
+      });
+      const tblWrap = el('div', 'vc-table-scroll');
+      tblWrap.append(tbl);
+      container.append(sub, tblWrap, pwOut);
+      recomputeImportedPw();
     }
 
     // Editable Scenario Form
@@ -1284,8 +1588,40 @@
     const defaultFcfM = r.sec?.ttm?.fcf > 0 ? Number((r.sec.ttm.fcf / 1e6).toFixed(0)) : r.fcfDollar > 0 ? Number((r.fcfDollar / 1e6).toFixed(0)) : 800;
     const fxDefault = (state.settings.fxRates && state.settings.fxRates[r.currency]) || 1;
 
+    // Save Personal Scenario Bar (Bear / Base / Bull / Custom)
+    const saveBar = el('div', 'vc-row');
+    saveBar.style.marginTop = '12px';
+    const slotSelect = el('select', 'vc-select');
+    slotSelect.style.minHeight = '32px';
+    slotSelect.style.fontSize = '12.5px';
+    for (const slot of ['Bear', 'Base', 'Bull', 'Custom']) {
+      slotSelect.append(new Option(slot, slot));
+    }
+    slotSelect.value = 'Base';
+    const customNameInput = el('input', 'vc-input');
+    customNameInput.placeholder = 'Scenario label (optional)';
+    customNameInput.style.minHeight = '32px';
+    customNameInput.style.width = '180px';
+    const probInput = el('input', 'vc-input vc-weight-input');
+    probInput.type = 'number';
+    probInput.min = '0';
+    probInput.max = '100';
+    probInput.value = '50';
+    probInput.title = 'Probability weight (%)';
+    const bSaveScen = el('button', 'vc-btn vc-btn-sm vc-btn-primary', 'Save Personal Scenario');
+    bSaveScen.type = 'button';
+    saveBar.append(
+      el('span', 'vc-eyebrow', 'Save as:'),
+      slotSelect,
+      customNameInput,
+      el('span', 'vc-muted', 'Prob %'),
+      probInput,
+      bSaveScen
+    );
+    container.append(saveBar);
+
     const formGrid = el('div', 'vc-form-grid');
-    formGrid.style.marginTop = '12px';
+    formGrid.style.marginTop = '10px';
 
     const fields = {
       baseRevenueB: ['Base Revenue ($B)', defaultRevB],
@@ -1320,18 +1656,11 @@
       inputs[k] = inp;
     }
 
+    const savedScenBox = el('div');
     const outBox = el('div');
 
-    function fillInputs(vals) {
-      for (const [k, v] of Object.entries(vals)) {
-        if (inputs[k] && v !== undefined && v !== null) inputs[k].value = String(v);
-      }
-      recomputeLab();
-    }
-
-    function recomputeLab() {
-      outBox.replaceChildren();
-      const params = {
+    function currentParams() {
+      return {
         currentPrice: r.price,
         currency: r.currency,
         baseRevenueB: Number(inputs.baseRevenueB.value),
@@ -1345,7 +1674,121 @@
         annualDividendYieldPct: Number(inputs.annualDividendYieldPct.value),
         fxToUsd: Number(inputs.fxToUsd.value)
       };
+    }
 
+    bSaveScen.onclick = () => {
+      const params = currentParams();
+      const proj = M.runScenarioProjection(params);
+      if (!proj.valid) return setStatus(proj.error);
+      const label = customNameInput.value.trim() || slotSelect.value;
+      const weightPct = Math.max(0, Math.min(100, Number(probInput.value) || 0));
+      const cur = state.data[r.symbol] || { symbol: r.symbol };
+      const existing = Array.isArray(cur.userEdits?.customScenarios) ? cur.userEdits.customScenarios.slice() : [];
+      const entry = {
+        id: 'sc-' + Date.now(),
+        slot: slotSelect.value,
+        name: label,
+        weightPct,
+        savedAt: new Date().toISOString().slice(0, 10),
+        ...params,
+        targetPrice: proj.targetPrice,
+        cagrPct: proj.cagrPct,
+        totalReturnPct: proj.totalReturnPct
+      };
+      const sameIdx = existing.findIndex((x) => x.name.toLowerCase() === label.toLowerCase());
+      if (sameIdx >= 0) existing[sameIdx] = entry;
+      else existing.push(entry);
+
+      cur.userEdits = { ...(cur.userEdits || {}), customScenarios: existing };
+      cur.customScenarios = existing;
+      state.data[r.symbol] = cur;
+      S.saveState(state);
+      r.customScenarios = existing;
+      setStatus(`Saved personal scenario "${label}" for ${r.symbol}.`);
+      renderSavedScenarios();
+    };
+
+    function renderSavedScenarios() {
+      savedScenBox.replaceChildren();
+      const list = Array.isArray(r.customScenarios) ? r.customScenarios : [];
+      if (!list.length) return;
+      savedScenBox.style.marginTop = '10px';
+      savedScenBox.append(el('div', 'vc-eyebrow', `Saved Personal Scenarios (${list.length} · Stored Locally Separate from Imports)`));
+      const tbl = el('table', 'vc-mini-table');
+      tbl.innerHTML = '<thead><tr><th>Scenario</th><th>Slot</th><th>Rev CAGR</th><th>Margin</th><th>Exit P/E</th><th>Target</th><th>CAGR</th><th>Prob %</th><th>Action</th></tr></thead>';
+      const tb = tbl.createTBody();
+      list.forEach((sc, idx) => {
+        const tr = tb.insertRow();
+        tr.append(
+          el('td', '', sc.name),
+          el('td', '', sc.slot || 'Custom'),
+          el('td', '', `${sc.revenueCagrPct}%`),
+          el('td', '', `${sc.exitNetMarginPct}%`),
+          el('td', '', `${sc.exitPe}x`),
+          el('td', '', sc.targetPrice != null ? `${r.currency} ${Number(sc.targetPrice).toFixed(2)}` : '—'),
+          el('td', '', sc.cagrPct != null ? `${Number(sc.cagrPct).toFixed(1)}%` : '—'),
+          el('td', '', `${sc.weightPct ?? 0}%`)
+        );
+        const tdAct = tr.insertCell();
+        const bLoad = el('button', 'vc-btn vc-btn-sm', 'Load');
+        bLoad.type = 'button';
+        bLoad.onclick = () => {
+          slotSelect.value = sc.slot || 'Custom';
+          customNameInput.value = sc.name;
+          probInput.value = String(sc.weightPct ?? 25);
+          fillInputs(sc);
+        };
+        const bDel = el('button', 'vc-btn vc-btn-sm vc-btn-danger', '×');
+        bDel.type = 'button';
+        bDel.style.marginLeft = '4px';
+        bDel.onclick = () => {
+          const cur = state.data[r.symbol] || { symbol: r.symbol };
+          const next = list.filter((_, i) => i !== idx);
+          cur.userEdits = { ...(cur.userEdits || {}), customScenarios: next };
+          cur.customScenarios = next;
+          state.data[r.symbol] = cur;
+          r.customScenarios = next;
+          S.saveState(state);
+          renderSavedScenarios();
+        };
+        tdAct.append(bLoad, bDel);
+      });
+      const savedWrap = el('div', 'vc-table-scroll');
+      savedWrap.append(tbl);
+      savedScenBox.append(savedWrap);
+
+      const pw = M.computeProbabilityWeighted(
+        list.map((sc) => ({
+          name: sc.name,
+          targetPrice: sc.targetPrice,
+          currentPrice: r.price,
+          horizonYears: sc.horizonYears || 4,
+          weightPct: sc.weightPct || 0
+        }))
+      );
+      if (pw.valid) {
+        savedScenBox.append(
+          el(
+            'p',
+            'vc-chart-legend',
+            `Personal Probability-Weighted (${list.length} saved cases): Expected Target ${r.currency} ${pw.expectedTargetPrice.toFixed(2)}` +
+              (pw.expectedReturnPct != null ? ` (${pw.expectedReturnPct > 0 ? '+' : ''}${pw.expectedReturnPct}% · ${pw.expectedCagrPct}% CAGR)` : '') +
+              (pw.normalizedWarning ? ` · ${pw.normalizedWarning}` : '')
+          )
+        );
+      }
+    }
+
+    function fillInputs(vals) {
+      for (const [k, v] of Object.entries(vals)) {
+        if (inputs[k] && v !== undefined && v !== null) inputs[k].value = String(v);
+      }
+      recomputeLab();
+    }
+
+    function recomputeLab() {
+      outBox.replaceChildren();
+      const params = currentParams();
       const proj = M.runScenarioProjection(params);
       const dcf = M.runDcf({
         currentPrice: r.price,
@@ -1433,12 +1876,15 @@
             else if (cell.cagrPct < 0) td.className = 'vc-num-bad';
           }
         }
-        det.append(sTbl);
+        const sensWrap = el('div', 'vc-table-scroll');
+        sensWrap.append(sTbl);
+        det.append(sensWrap);
         outBox.append(det);
       }
     }
 
-    container.append(formGrid, outBox);
+    container.append(formGrid, savedScenBox, outBox);
+    renderSavedScenarios();
     recomputeLab();
   }
 
@@ -1723,6 +2169,12 @@
       iTags.value = Array.isArray(r.tags) ? r.tags.join(', ') : '';
       fTags.append(iTags);
 
+      const fEarn = el('label', 'vc-field', 'Upcoming Earnings Date (YYYY-MM-DD, optional)');
+      const iEarn = el('input', 'vc-input');
+      iEarn.type = 'date';
+      iEarn.value = r.earningsDate || '';
+      fEarn.append(iEarn);
+
       const fNote = el('label', 'vc-field', 'Personal Research Note (stored separately from imported fields)');
       const iNote = el('textarea', 'vc-textarea');
       iNote.rows = 5;
@@ -1738,6 +2190,8 @@
         if (tgt !== null && !(Number.isFinite(tgt) && tgt > 0)) return setStatus('Target price must be positive.');
         const conv = iConv.value.trim() ? Number(iConv.value) : null;
         if (conv !== null && !(Number.isFinite(conv) && conv >= 0 && conv <= 10)) return setStatus('Conviction must be 0–10.');
+        const earn = iEarn.value.trim();
+        if (earn && !S.isIsoDate(earn)) return setStatus('Earnings date must be a valid YYYY-MM-DD date.');
         const tags = iTags.value.split(',').map((t) => t.trim()).filter(Boolean);
         pushUndo('Edit ' + sym);
         const cur = state.data[sym] || { symbol: sym };
@@ -1746,11 +2200,13 @@
           target: tgt,
           personalConviction: conv,
           tags,
+          earningsDate: earn,
           note: iNote.value.trim().slice(0, 5000)
         };
         cur.target = cur.userEdits.target;
         cur.personalConviction = cur.userEdits.personalConviction;
         cur.tags = cur.userEdits.tags;
+        cur.earningsDate = cur.userEdits.earningsDate;
         cur.note = cur.userEdits.note;
         state.data[sym] = cur;
         close();
@@ -1769,7 +2225,7 @@
       };
 
       acts.append(bSave, bRem);
-      body.append(fTarget, fConv, fTags, fNote, acts);
+      body.append(fTarget, fConv, fTags, fEarn, fNote, acts);
     });
   }
 
@@ -2109,6 +2565,45 @@
     });
   };
 
+  function openCsvDateModal(csvText, filename) {
+    openModal(`CSV Market Close Date · ${filename}`, (body, close) => {
+      const p = el(
+        'p',
+        'vc-muted',
+        'Supply the true market close date (YYYY-MM-DD) for this CSV snapshot before previewing the merge.'
+      );
+      const f = el('label', 'vc-field', 'Market Close Date (ISO YYYY-MM-DD)');
+      const i = el('input', 'vc-input');
+      i.type = 'date';
+      i.value = new Date().toISOString().slice(0, 10);
+      f.append(i);
+      const errP = el('p', 'vc-num-bad', '');
+      const acts = el('div', 'vc-row');
+      acts.style.marginTop = '12px';
+      const bNext = el('button', 'vc-btn vc-btn-primary', 'Preview Merge');
+      bNext.type = 'button';
+      bNext.onclick = () => {
+        const dt = i.value.trim();
+        if (!S.isIsoDate(dt)) {
+          errP.textContent = 'Enter a valid ISO date (YYYY-MM-DD).';
+          return;
+        }
+        try {
+          const payload = S.parseCsvToImportPayload(csvText, dt);
+          close();
+          openMergePreviewModal(payload, filename);
+        } catch (err) {
+          errP.textContent = err && err.message ? err.message : 'Invalid CSV file.';
+        }
+      };
+      const bCancel = el('button', 'vc-btn', 'Cancel');
+      bCancel.type = 'button';
+      bCancel.onclick = close;
+      acts.append(bNext, bCancel);
+      body.append(p, f, errP, acts);
+    });
+  }
+
   // File Import (JSON or CSV) -> Always opens Merge Preview Modal first!
   $('importFile').onchange = async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -2116,11 +2611,7 @@
     try {
       const text = await file.text();
       if (file.name.toLowerCase().endsWith('.csv')) {
-        const defaultDate = new Date().toISOString().slice(0, 10);
-        const dt = prompt('Enter market close date for this CSV (YYYY-MM-DD):', defaultDate);
-        if (!dt) return;
-        const payload = S.parseCsvToImportPayload(text, dt.trim());
-        openMergePreviewModal(payload, file.name);
+        openCsvDateModal(text, file.name);
       } else {
         const parsed = JSON.parse(text);
         openMergePreviewModal(parsed, file.name);

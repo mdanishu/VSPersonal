@@ -246,10 +246,56 @@ test('Scenario projection, DCF, Reverse DCF enforce g < r, EV vs Equity, and han
   assert.ok(Math.abs(rev.impliedFcfCagrPct - 12) < 0.15, `Expected ~12%, got ${rev.impliedFcfCagrPct}`);
 });
 
-test('Electricity thesis separates units and evaluates doubling-by-2030 stress test', () => {
+test('Electricity thesis separates units, evaluates doubling stress test, and parses local EIA CSV import', () => {
   const dbl = T.projectTrajectory(T.DEFAULT_EIA_DATA.annualSeries, 'double-2030');
   assert.equal(dbl.baseYear, 2024);
   assert.ok(dbl.multipleVsBase >= 1.98 && dbl.multipleVsBase <= 2.02);
   assert.ok(dbl.neededRemainingCagrPct > 13, 'Remaining CAGR to double by 2030 should exceed 13%');
   assert.ok(dbl.trackingGapTWh < 0, '2025 estimate trails a linear doubling path');
+
+  const csv = 'year,status,generationTWh,installedSummerCapacityGW,nonCoincidentPeakGW,utilityBatteryStorageGW,utilityBatteryStorageGWh,plannedAdditionsGW\n2026,reported,4580,1340,830,58,155,75';
+  const imported = T.parseEiaImport(csv, 'eia-2026.csv');
+  const yr2026 = imported.annualSeries.find((r) => r.year === 2026);
+  assert.ok(yr2026);
+  assert.equal(yr2026.generationTWh, 4580);
+  assert.equal(yr2026.utilityBatteryStorageGW, 58);
+  assert.equal(yr2026.utilityBatteryStorageGWh, 155);
+});
+
+test('Price/FCF, distinct-snapshot change alerts, and 6-case scenario weight helper', () => {
+  assert.equal(M.computePriceToFcf({ fcf: 5 }), 20);
+  assert.equal(M.computePriceToFcf({ marketCap: 20e9, fcfDollar: 1e9 }), 20);
+  assert.equal(M.computePriceToFcf({ fcf: -3 }), null);
+
+  const changes = M.detectResearchChanges({
+    date: '2026-12-21',
+    asOf: '2026-12-21',
+    previousRating: 7.5,
+    previousRatingDate: '2026-12-14',
+    previousForward: 20,
+    previousForwardDate: '2026-12-14',
+    forward: 24,
+    previousVidenScore: 68,
+    previousScoreDate: '2026-12-18',
+    videnScore: 76,
+    research: { date: '2026-12-21', rating: 8.5 }
+  });
+  assert.equal(changes.length, 3);
+
+  // Same date must NOT trigger false change alerts
+  const sameDate = M.detectResearchChanges({
+    date: '2026-12-21',
+    asOf: '2026-12-21',
+    previousRating: 7.5,
+    previousRatingDate: '2026-12-21',
+    previousForward: 20,
+    previousForwardDate: '2026-12-21',
+    forward: 24,
+    research: { date: '2026-12-21', rating: 8.5 }
+  });
+  assert.equal(sameDate.length, 0);
+
+  const w6 = M.suggestScenarioWeights([['Severe Bear'], ['Bear'], ['Cons Base'], ['Base'], ['Bull'], ['Hyper Bull']]);
+  assert.equal(w6.length, 6);
+  assert.equal(w6.reduce((a, b) => a + b, 0), 100);
 });
