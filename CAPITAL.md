@@ -1,27 +1,21 @@
-# Capital at /capital
+# Capital
 
-Public static interface with no bundled personal lists. Imports, notes and targets live in localStorage on the site origin. Other scripts on the same origin can read them. Use a trusted device and export backups. Do not store sensitive account information.
+Open /capital. No login, site key, brokerage access, or private spreadsheet URL is needed. The default page is empty. All research, edits and lists are local to this origin and browser. Export before changing devices, moving from preview to production or clearing browser storage. Other scripts on the same origin can access local storage.
 
-## Using Robinhood through an agent
+## Import
 
-Use this prompt in an agent that already has access to Robinhood MCP.
-
-> Read only the selected equity watchlist and available market quotes. Do not access holdings or place or change orders. Export a JSON array of objects containing symbol, price, date (YYYY-MM-DD of the quote), and source (Robinhood). Use numeric prices. If no reliable quote or date exists, return only the symbol. Include no personal identifiers, credentials, balances or account details.
-
-Choose the destination list and import the JSON. This is manual transfer. The website never calls Robinhood. Use distinct symbols for different exchanges and compare prices only in the same currency.
-
-## Optional price refresh
-
-Set server-only FMP_API_KEY and CAPITAL_REFRESH_KEY (a random value of at least 24 characters) in Vercel, then redeploy. Enter only the refresh key in the page. Each manual refresh requests one FMP daily history per ticker. Check plan coverage, licensing and quotas. No automatic retries or scheduled refresh. Financials and ATH require separate imports.
-
-## Snapshot format
-
-Import a JSON array. For example
+Use Import data with an exported JSON file, an array of dated records or a Google Sheets All Data CSV with its 31 original columns. Supply the close date when prompted. The CSV imports into the selected list. A CSV does not refresh narrative research or scorecards. Numeric percentages in JSON are percentage points. CSV percentages can be fractions or formatted percentages. Keep one currency per exchange-specific ticker.
 
     [{"symbol":"ABC","date":"2026-01-02","price":10,"ath":20,"pe":15,"pe5":20,"forward":13,"fcf":4,"source":"Example"}]
 
-See public/capital.js for keys. Supply complete snapshots per group. A newer date replaces prior technical values and a newer asOf (defaults to date) replaces prior financials. Only include positive meaningful five-year averages. Reverify ATH after splits and new highs. Export all includes notes and targets. Importing an export merges by name and ticker and can overwrite notes.
+Dated updates preserve newer prices and financials. A new snapshot replaces values within its group. Export all includes notes and targets. Merging an export may overwrite those notes. Exclude account identifiers, tokens and holdings. Never commit real exports.
+
+## Refresh
+
+Manual price refresh or an optional weekday check after 16:30 New York time while the tab is active. The site server receives individual symbols, fetches public Yahoo Finance chart data and caches responses for 15 minutes. No authentication. This unofficial feed can throttle, block or change. Review provider rights before wider use. No scraping fallback. Errors preserve the last good snapshot. Inspect dates for stale data. Currency mismatches and newly detected splits require manual review. Fundamentals, ratings, scenarios, snapshot zones and ATH require imports. A high beyond imported ATH invalidates that figure. Two years of quotes cannot establish a lifetime high.
+
+Select a symbol to compare dated research and current available technical anchors. Bands use up to two distinct levels no more than 3% above the last close, excluding empty capped bands. The historical P/E anchor holds imported earnings constant. These are mechanical reference levels, not recommendations.
 
 ## Smoke checks
 
-Open /capital and create a list. Paste ABC,abc and verify one row. Import the example and check a 50% drawdown, 100% upside and 25% P/E discount. Save a target and reload. Export, then restore into a fresh browser. Check narrow viewports and scrolling. Verify the API rejects unauthorized requests and that provider errors leave previous prices intact.
+Import the example and verify a 50% drawdown, 100% upside and 25% discount. Add a target and reload. Export and reimport in another browser. Check a failed refresh leaves existing data intact. Check small screens and research dialogs.

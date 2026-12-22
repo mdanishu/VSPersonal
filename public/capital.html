@@ -5,6 +5,17 @@
 <meta name="robots" content="noindex,nofollow">
 <title>Capital · Viden Strategy</title>
 <style>
+#screens{margin:12px 0}#screens button{border-radius:30px;font-size:12px}
+#report{width:min(850px,96%);padding:25px;max-height:90vh;overflow:auto}
+#report h3{margin-top:25px}#report td,#report th{padding:9px}
+#report summary{padding:9px;color:#11625c}
+#report svg{width:100%;height:100px}
+#report .row input{width:110px;margin:5px 0}
+#report .row label{flex:1;min-width:100px}
+#closeReport{float:right;position:sticky;top:0;z-index:4}
+#report p{margin:6px 0 12px}#report meter{width:100%;accent-color:teal}
+#summary{font-size:15px}#status,#sync{font-size:13px}
+
 *{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#152c40;font:14px system-ui,sans-serif}
 header{background:#10283d;color:white;padding:22px 5%;display:flex;align-items:center;gap:14px}
 header b{font: bold 21px Georgia}header a{margin-left:auto;color:#a3e2d2;text-decoration:none}
@@ -33,23 +44,26 @@ h2{font:26px Georgia}#status{min-height:21px}summary{cursor:pointer}
 <header><b>Viden Strategy</b> / Capital <a href="/">Home ↗</a></header>
 <main>
 <small>INVESTMENT RESEARCH &nbsp; / &nbsp; LOCAL WORKSPACE</small>
-<h1>Watchlists</h1>
+<h1>Equity research</h1>
+<p id="summary"></p>
 <div class="row">
 <select id="lists" aria-label="Watchlist"></select>
 <button id="new">New list</button><button class="primary" id="add">+ Add symbols</button>
-<label class="file">Import JSON<input type="file" hidden id="upload" accept=".json"></label>
+<label class="file">Import data<input type="file" hidden id="upload" accept=".json,.csv"></label>
 <button id="save">Export all</button><button id="refresh">Refresh prices</button>
 </div>
-<div id="cards"></div>
+<p id="sync"></p><label><input type="checkbox" id="auto"> Refresh this list after 4:30 pm ET on weekdays while open</label>
+<div id="cards"></div><div class="row" id="screens"></div>
 <div class="row" id="views"></div>
 <p id="status" role="status"></p>
 <div id="sheet"></div>
-<p>Saved only in this browser. Export before switching devices or clearing site data. Select a ticker to add a target or research note. Missing values appear as —.</p>
+<p>Saved only in this browser. Export before switching devices or clearing site data. Select a ticker for its research, scenario calculator and notes. Missing values appear as —.</p>
 <details><summary>Data sources and calculations</summary>
 <p>Import an array of dated records such as [{"symbol":"VST","date":"2026-12-16","price":130.27,"source":"Manual"}]. Imports merge into the selected list. Full exports include every list, target and note and can restore them in a new browser. Never import credentials or account numbers.</p>
-<p>Refresh uses the site's optional FMP connection for daily closes and technicals only. Valuation and financials use the latest imported snapshot, with its own date. A price refresh does not update those ratios. ATH must be a verified lifetime high. The P/E discount uses positive trailing and 5-year average multiples. RSI uses Wilder smoothing on up to 300 closes. Percentages are in percentage points. Target distance is price divided by target minus one. Indicators are for research.</p></details>
+<p>Refresh sends ticker symbols individually to the site’s public Yahoo Finance daily chart adapter. Results may be delayed or unavailable. The weekday check runs only while this page is open. JSON and All Data CSV imports stay local. Valuation and financials use the latest imported snapshot, with its own date. A price refresh does not update those ratios. ATH must be a verified lifetime high. The P/E discount uses positive trailing and 5-year average multiples. RSI uses Wilder smoothing over available daily history. Research signals and bands stay dated. Dynamic reference bands use the highest two distinct anchors within 3% above price or lower, spaced over 3% apart, with ±2% bands capped at price. Percentages are in percentage points. Target distance is price divided by target minus one. Indicators are for research.</p></details>
 </main>
 <dialog id="modal"><form id="form"><h2 id="heading"></h2><div id="fields"></div>
 <div class="row"><button class="primary">Save</button><button type="button" id="cancel">Cancel</button><button type="button" hidden id="remove">Remove from list</button></div></form></dialog>
+<dialog id="report"><button id="closeReport">Close</button><div id="reportBody"></div></dialog>
 <script src="/capital.js"></script>
 </html>
