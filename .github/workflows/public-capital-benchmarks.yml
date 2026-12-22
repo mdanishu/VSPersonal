@@ -1,0 +1,56 @@
+name: Public Capital Benchmark Snapshot (Non-Personal)
+
+# Optional public workflow generating a generic 5-ETF benchmark artifact ONLY.
+# Zero private watchlists, zero repository commits, zero deployment loops.
+# Minimal permissions: contents: read.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekdays at 22:00 UTC (~5:00 PM EST / 6:00 PM EDT after US market close)
+    - cron: '0 22 * * 1-5'
+
+permissions:
+  contents: read
+
+jobs:
+  public-benchmarks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch generic public ETF benchmarks
+        run: |
+          mkdir -p /tmp/viden-public-bench
+          cat <<'EOF' > /tmp/viden-public-bench/input.json
+          {
+            "schemaVersion": 2,
+            "lists": [
+              { "name": "Public Market Benchmarks", "symbols": ["SPY", "QQQ", "XLU", "XLI", "TLT"] }
+            ],
+            "records": [
+              { "symbol": "SPY", "currency": "USD" },
+              { "symbol": "QQQ", "currency": "USD" },
+              { "symbol": "XLU", "currency": "USD" },
+              { "symbol": "XLI", "currency": "USD" },
+              { "symbol": "TLT", "currency": "USD" }
+            ]
+          }
+          EOF
+          node scripts/capital/daily-refresh.mjs \
+            --in /tmp/viden-public-bench/input.json \
+            --out-dir /tmp/viden-public-bench/out \
+            --max-concurrency 2
+
+      - name: Upload non-personal benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-capital-benchmarks
+          path: /tmp/viden-public-bench/out/latest.json
+          retention-days: 14
