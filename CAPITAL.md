@@ -6,9 +6,9 @@ Evidence-based, zero-cost, local-first investment research terminal built into V
 
 1. Open `/capital` on desktop or mobile.
 2. Start with one of three paths:
-   - **Load Synthetic Demo** — explore 6 fictional multi-sector/multi-currency companies (including EUR listing, unprofitable growth, deteriorating forward P/E, and Growth-at-a-Discount examples).
+   - **Load Synthetic Demo** — explore 6 fictional multi-sector/multi-currency companies (including EUR listing, unprofitable growth, deteriorating forward P/E, Growth-at-a-Discount, SEC forensics, quarterly rolling TTM P/E bands, and synthetic `SPY`/`XLI`/`XLU`/`SMH` benchmarks).
    - **Import JSON / CSV** — import a full research JSON export, an array of dated records, or a 31-column `All Data` CSV. Every import displays a **Merge Preview** before modifying local state.
-   - **+ Add Tickers** — paste any ticker symbols and click **Refresh Prices** or **Fetch SEC EDGAR** inside the company drawer.
+   - **+ Add Tickers** — paste any ticker symbols and click **Refresh Prices**, **Refresh SEC (US)**, or **Load Benchmarks** from the Morning Summary bar.
 
 ## Local Workbook Converter (12-Tab XLSX -> Private Import JSON)
 
@@ -52,9 +52,9 @@ Then open `/capital` and click **Sync Local File** (or **Import JSON / CSV**) to
 
 ## Data Sources & Provenance
 
-- **Daily Prices (`/api/capital?symbol=MSFT&range=2y|5y`):** Primary Yahoo Finance Chart v8 (unofficial free feed; subject to throttling/change) with automatic fallback to Stooq public daily CSV (`.US`, `.DE`, `.PA`, `.L`, `.TO`, `.T`). Enforces strict host allowlists, timeouts, 15-minute caching, retry backoff, and partial trading session exclusion so in-progress intraday bars are never labeled completed closes.
-- **SEC EDGAR Fundamentals (`/api/capital/fundamentals?symbol=MSFT`):** Official SEC EDGAR XBRL Company Facts with fair-access User-Agent, conservative pacing, amendment preference, YTD-vs-quarterly TTM deduplication (no double counting), point-in-time filing dates, and direct clickable `sec.gov` filing links. Foreign non-SEC listings return an explicit unavailable notice.
-- **Public FX Reference Rates (`/api/capital/fx`):** Keyless ECB/Frankfurter daily reference rates (strict host allowlist, 12-hour cache, static fallback) for multi-currency USD Market Cap screening and Scenario Lab FX conversions.
+- **Daily Prices & Benchmarks (`/api/capital?symbol=MSFT&range=2y|5y`):** Primary Yahoo Finance Chart v8 (unofficial free feed; subject to throttling/change) with automatic fallback to Stooq public daily CSV (`.US`, `.DE`, `.PA`, `.L`, `.TO`, `.T`). Enforces strict host allowlists, timeouts, 15-minute caching, retry backoff, and partial trading session exclusion so in-progress intraday bars are never labeled completed closes. Supports **Load Benchmarks** (`SPY`, `XLU`, `XLI`, `SMH`) for strictly date-aligned alpha, beta, annualized volatility, pullback diagnostics, and Compare-view pairwise correlation heatmaps.
+- **SEC EDGAR Fundamentals, Forensics & Filings (`/api/capital/fundamentals?symbol=MSFT`):** Official SEC EDGAR XBRL Company Facts + Submissions API with fair-access User-Agent, conservative pacing, amendment preference, YTD-vs-quarterly TTM deduplication (no double counting), **quarterly rolling 10-Q TTM valuation bands (±1σ)** with optional price-chart channel overlay, **Peak-Cycle normalized-margin P/E check**, **Earnings Quality & Forensics** (FCF/Net Income conversion, SBC % revenue & % FCF, True FCF ex-SBC & yield, 3Y–5Y share count CAGR, 5Y Gross→Operating→Net margin trajectory), batch **Refresh SEC (US)** button, and a Morning Summary recent `10-K`/`10-Q`/`8-K` (Item 2.02 earnings) filings feed. Foreign non-SEC listings are skipped gracefully with an explicit notice.
+- **Public FX Reference Rates (`/api/capital/fx`):** Keyless Frankfurter (`api.frankfurter.dev`) + official ECB Daily XML fallback (strict host allowlist, 12-hour cache, static fallback) for multi-currency USD Market Cap screening and Scenario Lab FX conversions.
 - **U.S. Electricity Thesis (`/api/capital/eia`):** Documented public U.S. EIA reference series separating annual generation (`TWh`), installed summer capacity (`GW`), peak demand (`GW`), and battery storage (`GW` / `GWh`) with selectable 2030 growth paths (including a doubling stress test) plus local EIA CSV/JSON import.
 
 ## Privacy & Local Storage

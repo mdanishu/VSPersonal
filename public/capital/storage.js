@@ -593,7 +593,7 @@
           if (incoming[k] !== undefined && incoming[k] !== null) next[k] = incoming[k];
         }
         if (Array.isArray(incoming.series)) next.series = incoming.series.filter(Number.isFinite).slice(-252);
-        if (Array.isArray(incoming.ohlcv)) next.ohlcv = incoming.ohlcv.slice(-260);
+        if (Array.isArray(incoming.ohlcv)) next.ohlcv = incoming.ohlcv.slice(-520);
         priceUpdated = true;
       }
     }
@@ -660,6 +660,13 @@
           detailDate: incoming.research.detailDate || (incoming.research.dive ? inResDate : prevRes.detailDate)
         };
         researchUpdated = true;
+      }
+    }
+
+    // 4b. SEC EDGAR reported facts & filings (preserve newer or richer SEC snapshots)
+    if (incoming.sec && typeof incoming.sec === 'object') {
+      if (!next.sec || !next.sec.available || incoming.sec.available) {
+        next.sec = incoming.sec;
       }
     }
 
@@ -985,38 +992,50 @@ ${detailsHtml}
   // 6. Synthetic Public Demo Fixture (100% Fictional Companies — Zero Private Data!)
   // -------------------------------------------------------------------------
 
-  function generateSyntheticOhlcv(basePrice, days, drift, volatility, seed) {
+  function generateSyntheticMarketFactor(days) {
     const out = [];
-    let p = basePrice * (1 - drift * days * 0.5);
-    let x = seed;
-    const start = new Date('2026-01-02T12:00:00Z');
-    let cur = new Date(start.getTime());
-    let i = 0;
+    let x = 777123;
+    const start = new Date('2025-01-02T12:00:00Z');
+    const cur = new Date(start.getTime());
     while (out.length < days) {
       const dow = cur.getUTCDay();
       if (dow !== 0 && dow !== 6) {
         x = (x * 1664525 + 1013904223) % 4294967296;
         const r = (x / 4294967296 - 0.5) * 2;
-        const pct = drift + r * volatility;
-        const open = p;
-        const close = Math.max(2, p * (1 + pct));
-        const high = Math.max(open, close) * (1 + Math.abs(r) * 0.012);
-        const low = Math.min(open, close) * (1 - Math.abs(r) * 0.012);
-        const vol = Math.round(900000 + Math.abs(r) * 600000);
-        out.push([
-          cur.toISOString().slice(0, 10),
-          Number(open.toFixed(2)),
-          Number(high.toFixed(2)),
-          Number(low.toFixed(2)),
-          Number(close.toFixed(2)),
-          vol
-        ]);
-        p = close;
-        i += 1;
+        out.push({ date: cur.toISOString().slice(0, 10), ret: 0.00045 + r * 0.011 });
       }
       cur.setUTCDate(cur.getUTCDate() + 1);
     }
-    // Scale final bar cleanly to exact basePrice
+    return out;
+  }
+
+  const SYNTH_MARKET_504 = generateSyntheticMarketFactor(504);
+
+  function generateSyntheticOhlcv(basePrice, days, drift, volatility, seed, marketBeta) {
+    const out = [];
+    const factorSlice = SYNTH_MARKET_504.slice(-days);
+    const beta = typeof marketBeta === 'number' ? marketBeta : 0.45;
+    let p = basePrice * (1 - drift * days * 0.4);
+    let x = seed;
+    for (let i = 0; i < factorSlice.length; i += 1) {
+      x = (x * 1664525 + 1013904223) % 4294967296;
+      const r = (x / 4294967296 - 0.5) * 2;
+      const pct = drift + beta * factorSlice[i].ret + r * volatility;
+      const open = p;
+      const close = Math.max(2, p * (1 + pct));
+      const high = Math.max(open, close) * (1 + Math.abs(r) * 0.012);
+      const low = Math.min(open, close) * (1 - Math.abs(r) * 0.012);
+      const vol = Math.round(900000 + Math.abs(r) * 600000);
+      out.push([
+        factorSlice[i].date,
+        Number(open.toFixed(2)),
+        Number(high.toFixed(2)),
+        Number(low.toFixed(2)),
+        Number(close.toFixed(2)),
+        vol
+      ]);
+      p = close;
+    }
     const scale = basePrice / out[out.length - 1][4];
     return out.map(([d, o, h, l, c, v]) => [
       d,
@@ -1028,10 +1047,32 @@ ${detailsHtml}
     ]);
   }
 
+  function buildSyntheticBenchmarkOhlcv(symbol) {
+    const specs = {
+      SPY: { price: 598.40, drift: 0.0001, vol: 0.002, seed: 901, beta: 1.0 },
+      XLI: { price: 141.20, drift: 0.00015, vol: 0.005, seed: 902, beta: 1.05 },
+      XLU: { price: 79.60, drift: 0.0001, vol: 0.006, seed: 903, beta: 0.55 },
+      SMH: { price: 248.50, drift: 0.00025, vol: 0.009, seed: 904, beta: 1.35 }
+    };
+    const sp = specs[symbol] || specs.SPY;
+    const bars = generateSyntheticOhlcv(sp.price, 504, sp.drift, sp.vol, sp.seed, sp.beta);
+    if (bars.length >= 2) {
+      bars[bars.length - 2][0] = '2026-12-18';
+      bars[bars.length - 1][0] = '2026-12-21';
+    }
+    return bars;
+  }
+
   function buildSyntheticDemoPayload() {
     const makeRec = (spec) => {
-      const ohlcv = generateSyntheticOhlcv(spec.price, spec.historyDays || 252, spec.drift || 0.0004, spec.vol || 0.018, spec.seed);
-      // Force exact previous close & distinct prior trading date so Morning Summary compares valid distinct snapshots
+      const ohlcv = generateSyntheticOhlcv(
+        spec.price,
+        spec.historyDays || 504,
+        spec.drift || 0.0003,
+        spec.vol || 0.012,
+        spec.seed,
+        spec.marketBeta
+      );
       if (spec.previousClose && ohlcv.length >= 2) {
         ohlcv[ohlcv.length - 2][0] = '2026-12-18';
         ohlcv[ohlcv.length - 2][4] = spec.previousClose;
@@ -1075,6 +1116,8 @@ ${detailsHtml}
         debt: 1.4,
         margin: 21.5,
         roic: 18.2,
+        interestCoverage: 14.8,
+        dilutionPct: -1.4,
         rsi: 36.4,
         ma20: 104.2,
         ma50: 108.5,
@@ -1083,6 +1126,79 @@ ${detailsHtml}
         high52: 142.0,
         target: 99.00,
         seed: 101,
+        vol: 0.008,
+        marketBeta: 1.25,
+        sec: {
+          available: true,
+          symbol: 'GRIDX',
+          cik: '0009000101',
+          entityName: 'Apex Grid Equipment (Synthetic)',
+          asOfPeriod: '2026-09-30',
+          latestFiledDate: '2026-11-05',
+          currency: 'USD',
+          ttm: {
+            revenue: 10.1e9,
+            revenueYoYPct: 19.4,
+            grossProfit: 3.94e9,
+            grossMarginPct: 39.0,
+            operatingIncome: 2.17e9,
+            operatingMarginPct: 21.5,
+            netIncome: 1.56e9,
+            netMarginPct: 15.4,
+            epsDiluted: 5.41,
+            epsYoYPct: 24.5,
+            operatingCashFlow: 1.94e9,
+            capex: 0.55e9,
+            fcf: 1.39e9,
+            sbc: 0.14e9,
+            periodMethod: '10-Q TTM (Synthetic)'
+          },
+          balanceSheet: {
+            cashAndEquivalents: 1.85e9,
+            totalDebt: 3.20e9,
+            equity: 7.40e9,
+            dilutedShares: 288.6e6,
+            interestExpense: 0.147e9,
+            roicPct: 18.2,
+            interestCoverage: 14.8
+          },
+          forensics: {
+            fcfConversionPct: 89.1,
+            sbcPctRevenue: 1.4,
+            sbcPctFcf: 10.1,
+            trueFcfExSbc: 1.25e9,
+            shareCountChangePct: -5.5,
+            shareCountCagrPct: -1.4,
+            shareCountSpanYears: 4,
+            avgGrossMargin5yPct: 37.4,
+            avgOpMargin5yPct: 19.8,
+            avgNetMargin5yPct: 14.2
+          },
+          annualHistory: [
+            { fiscalYear: 2022, periodEnd: '2022-12-31', filed: '2023-02-22', revenue: 6.1e9, grossProfit: 2.18e9, operatingIncome: 1.07e9, netIncome: 0.77e9, epsDiluted: 2.52, fcf: 0.68e9, sbc: 0.09e9, dilutedShares: 305.4e6, grossMarginPct: 35.7, operatingMarginPct: 17.5, netMarginPct: 12.6 },
+            { fiscalYear: 2023, periodEnd: '2023-12-31', filed: '2024-02-21', revenue: 7.2e9, grossProfit: 2.66e9, operatingIncome: 1.38e9, netIncome: 0.99e9, epsDiluted: 3.31, fcf: 0.89e9, sbc: 0.10e9, dilutedShares: 299.1e6, grossMarginPct: 36.9, operatingMarginPct: 19.2, netMarginPct: 13.8 },
+            { fiscalYear: 2024, periodEnd: '2024-12-31', filed: '2025-02-20', revenue: 8.46e9, grossProfit: 3.21e9, operatingIncome: 1.72e9, netIncome: 1.25e9, epsDiluted: 4.26, fcf: 1.12e9, sbc: 0.12e9, dilutedShares: 293.4e6, grossMarginPct: 37.9, operatingMarginPct: 20.3, netMarginPct: 14.8 },
+            { fiscalYear: 2025, periodEnd: '2025-12-31', filed: '2026-02-19', revenue: 9.65e9, grossProfit: 3.74e9, operatingIncome: 2.04e9, netIncome: 1.47e9, epsDiluted: 5.08, fcf: 1.32e9, sbc: 0.13e9, dilutedShares: 289.8e6, grossMarginPct: 38.8, operatingMarginPct: 21.1, netMarginPct: 15.2 }
+          ],
+          quarterlyTtmHistory: [
+            { periodEnd: '2024-12-31', filed: '2025-02-20', form: '10-K', ttmEps: 4.26, ttmRevenue: 8.46e9 },
+            { periodEnd: '2025-03-31', filed: '2025-05-06', form: '10-Q', ttmEps: 4.48, ttmRevenue: 8.75e9 },
+            { periodEnd: '2025-06-30', filed: '2025-08-05', form: '10-Q', ttmEps: 4.70, ttmRevenue: 9.08e9 },
+            { periodEnd: '2025-09-30', filed: '2025-11-04', form: '10-Q', ttmEps: 4.92, ttmRevenue: 9.38e9 },
+            { periodEnd: '2025-12-31', filed: '2026-02-19', form: '10-K', ttmEps: 5.08, ttmRevenue: 9.65e9 },
+            { periodEnd: '2026-03-31', filed: '2026-05-05', form: '10-Q', ttmEps: 5.21, ttmRevenue: 9.82e9 },
+            { periodEnd: '2026-06-30', filed: '2026-08-04', form: '10-Q', ttmEps: 5.32, ttmRevenue: 9.96e9 },
+            { periodEnd: '2026-09-30', filed: '2026-11-05', form: '10-Q', ttmEps: 5.41, ttmRevenue: 10.1e9 }
+          ],
+          filings: [
+            { form: '10-Q', filed: '2026-11-05', periodEnd: '2026-09-30', accession: 'synthetic-001', url: 'https://www.sec.gov/edgar/searchedgar/companysearch' },
+            { form: '10-K', filed: '2026-02-19', periodEnd: '2025-12-31', accession: 'synthetic-002', url: 'https://www.sec.gov/edgar/searchedgar/companysearch' }
+          ],
+          recentFilings: [
+            { form: '8-K', filed: '2026-12-10', periodEnd: '2026-12-10', accession: 'synthetic-8k-1', items: ['2.02', '9.01'], url: 'https://www.sec.gov/edgar/searchedgar/companysearch' },
+            { form: '10-Q', filed: '2026-11-24', periodEnd: '2026-09-30', accession: 'synthetic-10q-1', url: 'https://www.sec.gov/edgar/searchedgar/companysearch' }
+          ]
+        },
         research: {
           date: '2026-12-21',
           detailDate: '2026-12-21',
@@ -1140,6 +1256,8 @@ ${detailsHtml}
         debt: 1.9,
         margin: 19.8,
         roic: 16.4,
+        interestCoverage: 9.2,
+        dilutionPct: 2.8,
         rsi: 41.2,
         ma20: 78.4,
         ma50: 82.1,
@@ -1147,6 +1265,77 @@ ${detailsHtml}
         low52: 63.0,
         high52: 112.0,
         seed: 202,
+        vol: 0.0085,
+        marketBeta: 1.32,
+        sec: {
+          available: true,
+          symbol: 'THERM',
+          cik: '0009000202',
+          entityName: 'ThermalCore Systems (Synthetic)',
+          asOfPeriod: '2026-09-30',
+          latestFiledDate: '2026-11-12',
+          currency: 'USD',
+          ttm: {
+            revenue: 6.32e9,
+            revenueYoYPct: 22.8,
+            grossProfit: 2.78e9,
+            grossMarginPct: 44.0,
+            operatingIncome: 1.25e9,
+            operatingMarginPct: 19.8,
+            netIncome: 1.07e9,
+            netMarginPct: 17.0,
+            epsDiluted: 3.47,
+            epsYoYPct: 26.2,
+            operatingCashFlow: 1.05e9,
+            capex: 0.25e9,
+            fcf: 0.80e9,
+            sbc: 0.31e9,
+            periodMethod: '10-Q TTM (Synthetic)'
+          },
+          balanceSheet: {
+            cashAndEquivalents: 0.92e9,
+            totalDebt: 2.60e9,
+            equity: 4.80e9,
+            dilutedShares: 264.1e6,
+            interestExpense: 0.136e9,
+            roicPct: 16.4,
+            interestCoverage: 9.2
+          },
+          forensics: {
+            fcfConversionPct: 74.8,
+            sbcPctRevenue: 4.9,
+            sbcPctFcf: 38.8,
+            trueFcfExSbc: 0.49e9,
+            shareCountChangePct: 11.7,
+            shareCountCagrPct: 2.8,
+            shareCountSpanYears: 4,
+            avgGrossMargin5yPct: 39.2,
+            avgOpMargin5yPct: 14.5,
+            avgNetMargin5yPct: 11.1
+          },
+          annualHistory: [
+            { fiscalYear: 2022, periodEnd: '2022-12-31', filed: '2023-02-26', revenue: 3.2e9, grossProfit: 1.18e9, operatingIncome: 0.38e9, netIncome: 0.28e9, epsDiluted: 1.18, fcf: 0.22e9, sbc: 0.14e9, dilutedShares: 236.4e6, grossMarginPct: 36.9, operatingMarginPct: 11.9, netMarginPct: 8.8 },
+            { fiscalYear: 2023, periodEnd: '2023-12-31', filed: '2024-02-24', revenue: 4.1e9, grossProfit: 1.56e9, operatingIncome: 0.56e9, netIncome: 0.42e9, epsDiluted: 1.71, fcf: 0.35e9, sbc: 0.18e9, dilutedShares: 245.6e6, grossMarginPct: 38.0, operatingMarginPct: 13.7, netMarginPct: 10.2 },
+            { fiscalYear: 2024, periodEnd: '2024-12-31', filed: '2025-02-25', revenue: 5.15e9, grossProfit: 2.09e9, operatingIncome: 0.81e9, netIncome: 0.64e9, epsDiluted: 2.51, fcf: 0.52e9, sbc: 0.24e9, dilutedShares: 254.9e6, grossMarginPct: 40.6, operatingMarginPct: 15.7, netMarginPct: 12.4 },
+            { fiscalYear: 2025, periodEnd: '2025-12-31', filed: '2026-02-24', revenue: 5.98e9, grossProfit: 2.55e9, operatingIncome: 1.12e9, netIncome: 0.94e9, epsDiluted: 3.18, fcf: 0.72e9, sbc: 0.29e9, dilutedShares: 261.2e6, grossMarginPct: 42.6, operatingMarginPct: 18.7, netMarginPct: 15.7 }
+          ],
+          quarterlyTtmHistory: [
+            { periodEnd: '2024-12-31', filed: '2025-02-25', form: '10-K', ttmEps: 2.51, ttmRevenue: 5.15e9 },
+            { periodEnd: '2025-03-31', filed: '2025-05-09', form: '10-Q', ttmEps: 2.68, ttmRevenue: 5.38e9 },
+            { periodEnd: '2025-06-30', filed: '2025-08-08', form: '10-Q', ttmEps: 2.86, ttmRevenue: 5.60e9 },
+            { periodEnd: '2025-09-30', filed: '2025-11-07', form: '10-Q', ttmEps: 3.04, ttmRevenue: 5.82e9 },
+            { periodEnd: '2025-12-31', filed: '2026-02-24', form: '10-K', ttmEps: 3.18, ttmRevenue: 5.98e9 },
+            { periodEnd: '2026-03-31', filed: '2026-05-08', form: '10-Q', ttmEps: 3.29, ttmRevenue: 6.10e9 },
+            { periodEnd: '2026-06-30', filed: '2026-08-07', form: '10-Q', ttmEps: 3.38, ttmRevenue: 6.21e9 },
+            { periodEnd: '2026-09-30', filed: '2026-11-12', form: '10-Q', ttmEps: 3.47, ttmRevenue: 6.32e9 }
+          ],
+          filings: [
+            { form: '10-Q', filed: '2026-11-12', periodEnd: '2026-09-30', accession: 'synthetic-t-1', url: 'https://www.sec.gov/edgar/searchedgar/companysearch' }
+          ],
+          recentFilings: [
+            { form: '8-K', filed: '2026-12-15', periodEnd: '2026-12-15', accession: 'synthetic-t-8k', items: ['2.02'], url: 'https://www.sec.gov/edgar/searchedgar/companysearch' }
+          ]
+        },
         research: {
           date: '2026-12-21',
           detailDate: '2026-12-21',
@@ -1201,6 +1390,8 @@ ${detailsHtml}
         low52: 88.0,
         high52: 129.0,
         seed: 303,
+        vol: 0.011,
+        marketBeta: 0.62,
         research: {
           date: '2026-12-21',
           base: 116.50,
@@ -1232,6 +1423,8 @@ ${detailsHtml}
         low52: 34.5,
         high52: 56.0,
         seed: 404,
+        vol: 0.014,
+        marketBeta: 0.72,
         research: {
           date: '2026-12-21',
           base: 42.80,
@@ -1260,7 +1453,7 @@ ${detailsHtml}
         dilutedShares: 759.5e6,
         pe: 31.0,
         pe5: 34.0,
-        forward: 36.2, // Deteriorating forward EPS estimate example!
+        forward: 36.2,
         peg: 2.3,
         growth: 9.4,
         epsGrowth: -6.5,
@@ -1275,6 +1468,76 @@ ${detailsHtml}
         low52: 128.0,
         high52: 185.0,
         seed: 505,
+        vol: 0.015,
+        marketBeta: 1.45,
+        sec: {
+          available: true,
+          symbol: 'CHIPC',
+          cik: '0009000505',
+          entityName: 'ComputeSilicon Corp (Synthetic)',
+          asOfPeriod: '2026-09-30',
+          latestFiledDate: '2026-11-18',
+          currency: 'USD',
+          ttm: {
+            revenue: 22.4e9,
+            revenueYoYPct: 9.4,
+            grossProfit: 13.89e9,
+            grossMarginPct: 62.0,
+            operatingIncome: 7.39e9,
+            operatingMarginPct: 33.0,
+            netIncome: 3.88e9,
+            netMarginPct: 17.3,
+            epsDiluted: 5.10,
+            epsYoYPct: -6.5,
+            operatingCashFlow: 4.90e9,
+            capex: 1.18e9,
+            fcf: 3.72e9,
+            sbc: 0.92e9,
+            periodMethod: '10-Q TTM (Synthetic)'
+          },
+          balanceSheet: {
+            cashAndEquivalents: 9.4e9,
+            totalDebt: 4.8e9,
+            equity: 24.0e9,
+            dilutedShares: 759.5e6,
+            interestExpense: 0.21e9,
+            roicPct: 26.5,
+            interestCoverage: 35.2
+          },
+          forensics: {
+            fcfConversionPct: 95.9,
+            sbcPctRevenue: 4.1,
+            sbcPctFcf: 24.7,
+            trueFcfExSbc: 2.80e9,
+            shareCountChangePct: -4.2,
+            shareCountCagrPct: -1.1,
+            shareCountSpanYears: 4,
+            avgGrossMargin5yPct: 63.4,
+            avgOpMargin5yPct: 35.5,
+            avgNetMargin5yPct: 24.8
+          },
+          annualHistory: [
+            { fiscalYear: 2023, periodEnd: '2023-12-31', filed: '2024-02-20', revenue: 18.2e9, grossProfit: 11.6e9, operatingIncome: 6.7e9, netIncome: 4.7e9, epsDiluted: 6.01, fcf: 4.2e9, sbc: 0.78e9, dilutedShares: 782e6, grossMarginPct: 63.7, operatingMarginPct: 36.8, netMarginPct: 25.8 },
+            { fiscalYear: 2024, periodEnd: '2024-12-31', filed: '2025-02-18', revenue: 20.5e9, grossProfit: 13.0e9, operatingIncome: 7.4e9, netIncome: 5.1e9, epsDiluted: 6.61, fcf: 4.6e9, sbc: 0.85e9, dilutedShares: 771e6, grossMarginPct: 63.4, operatingMarginPct: 36.1, netMarginPct: 24.9 },
+            { fiscalYear: 2025, periodEnd: '2025-12-31', filed: '2026-02-19', revenue: 21.8e9, grossProfit: 13.6e9, operatingIncome: 7.5e9, netIncome: 4.6e9, epsDiluted: 6.02, fcf: 4.1e9, sbc: 0.89e9, dilutedShares: 764e6, grossMarginPct: 62.4, operatingMarginPct: 34.4, netMarginPct: 21.1 }
+          ],
+          quarterlyTtmHistory: [
+            { periodEnd: '2024-12-31', filed: '2025-02-18', form: '10-K', ttmEps: 6.61, ttmRevenue: 20.5e9 },
+            { periodEnd: '2025-03-31', filed: '2025-05-07', form: '10-Q', ttmEps: 6.45, ttmRevenue: 20.9e9 },
+            { periodEnd: '2025-06-30', filed: '2025-08-06', form: '10-Q', ttmEps: 6.28, ttmRevenue: 21.3e9 },
+            { periodEnd: '2025-09-30', filed: '2025-11-05', form: '10-Q', ttmEps: 6.14, ttmRevenue: 21.6e9 },
+            { periodEnd: '2025-12-31', filed: '2026-02-19', form: '10-K', ttmEps: 6.02, ttmRevenue: 21.8e9 },
+            { periodEnd: '2026-03-31', filed: '2026-05-06', form: '10-Q', ttmEps: 5.74, ttmRevenue: 22.0e9 },
+            { periodEnd: '2026-06-30', filed: '2026-08-05', form: '10-Q', ttmEps: 5.42, ttmRevenue: 22.2e9 },
+            { periodEnd: '2026-09-30', filed: '2026-11-18', form: '10-Q', ttmEps: 5.10, ttmRevenue: 22.4e9 }
+          ],
+          filings: [
+            { form: '10-Q', filed: '2026-11-18', periodEnd: '2026-09-30', accession: 'synthetic-c-1', url: 'https://www.sec.gov/edgar/searchedgar/companysearch' }
+          ],
+          recentFilings: [
+            { form: '10-Q', filed: '2026-12-04', periodEnd: '2026-09-30', accession: 'synthetic-c-10q', url: 'https://www.sec.gov/edgar/searchedgar/companysearch' }
+          ]
+        },
         research: {
           date: '2026-12-21',
           base: 158.00,
@@ -1301,7 +1564,7 @@ ${detailsHtml}
         marketCap: 2.1e9,
         marketCapUsd: 2.1e9,
         dilutedShares: 108.2e6,
-        pe: null, // Non-profitable company example!
+        pe: null,
         pe5: null,
         forward: null,
         growth: 41.0,
@@ -1317,6 +1580,8 @@ ${detailsHtml}
         low52: 14.2,
         high52: 34.0,
         seed: 606,
+        vol: 0.025,
+        marketBeta: 0.12,
         research: {
           date: '2026-12-21',
           base: 19.40,
@@ -1369,6 +1634,7 @@ ${detailsHtml}
     previewImportMerge,
     applyImportMerge,
     buildOfflineHtmlExport,
+    buildSyntheticBenchmarkOhlcv,
     buildSyntheticDemoPayload
   };
 });

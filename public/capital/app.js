@@ -34,12 +34,15 @@
   let thesisCustomCagr = null;
   let isRefreshing = false;
   let activeDetailSymbol = null;
+  let showPePriceChannel = false;
+  const BENCHMARK_SYMBOLS = ['SPY', 'XLU', 'XLI', 'SMH'];
+  const benchmarkCache = {};
 
   const VIEWS = {
     Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
     Valuation: ['symbol', 'currency', 'marketCap', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'priceFcf', 'ps', 'ev', 'asOf'],
     'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'dividendYield', 'dilutionPct', 'asOf', 'source'],
-    Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'ytdReturn', 'date'],
+    Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'alpha3m', 'beta', 'volAnn', 'ytdReturn', 'date'],
     'Entry Levels': ['symbol', 'currency', 'price', 'initial', 'aggressive', 'liveZone', 'target', 'distance', 'risk', 'researchDate'],
     Research: ['symbol', 'rating', 'videnScore', 'signal', 'verdict', 'assessment', 'theme', 'researchDate'],
     Compare: [],
@@ -83,6 +86,9 @@
     ma200: { title: 'SMA 200', type: 'num' },
     gap: { title: 'vs 200D', type: 'signedPct' },
     relVol: { title: 'Rel Vol', type: 'x' },
+    alpha3m: { title: '3M Alpha', type: 'signedPct' },
+    beta: { title: 'Beta', type: 'num' },
+    volAnn: { title: 'Ann Vol', type: 'pct' },
     m1Return: { title: '1M %', type: 'signedPct' },
     ytdReturn: { title: 'YTD %', type: 'signedPct' },
     y1Return: { title: '1Y %', type: 'signedPct' },
@@ -186,6 +192,15 @@
     r.ytdReturn = r.returns && typeof r.returns.ytd === 'number' ? r.returns.ytd : null;
     r.y1Return = r.returns && typeof r.returns.y1 === 'number' ? r.returns.y1 : null;
     r.maxDd = typeof r.windowMaxDrawdownPct === 'number' ? r.windowMaxDrawdownPct : null;
+
+    if (benchmarkCache.SPY && Array.isArray(r.ohlcv) && r.ohlcv.length >= 22) {
+      r.relRisk = M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache.SPY, 'SPY');
+    } else {
+      r.relRisk = null;
+    }
+    r.alpha3m = r.relRisk && r.relRisk.available && r.relRisk.horizons && r.relRisk.horizons.m3 ? r.relRisk.horizons.m3.alphaPct : null;
+    r.beta = r.relRisk && r.relRisk.available ? r.relRisk.beta : null;
+    r.volAnn = r.relRisk && r.relRisk.available ? r.relRisk.volatilityPct : null;
 
     r.zonesInfo = M.computeReferenceZones(r);
     r.liveZone = r.zonesInfo.initial
@@ -335,7 +350,7 @@
 
   function cellTone(col, val) {
     if (typeof val !== 'number') return '';
-    if (col === 'dayMove' || col === 'ytdReturn' || col === 'm1Return' || col === 'y1Return') return val > 0 ? 'vc-num-good' : val < 0 ? 'vc-num-bad' : '';
+    if (col === 'dayMove' || col === 'ytdReturn' || col === 'm1Return' || col === 'y1Return' || col === 'alpha3m') return val > 0 ? 'vc-num-good' : val < 0 ? 'vc-num-bad' : '';
     if (col === 'discount') return val >= 20 ? 'vc-num-good' : val <= -15 ? 'vc-num-warn' : '';
     if (col === 'distance') return val <= 0 ? 'vc-num-good' : '';
     if (col === 'off' || col === 'maxDd') return val <= -25 ? 'vc-num-warn' : '';
@@ -350,8 +365,10 @@
   function renderMorningSummary(allRows) {
     const kpiBox = $('morningKpis');
     const hiBox = $('morningHighlights');
+    const filingsBox = $('morningFilings');
     kpiBox.replaceChildren();
     hiBox.replaceChildren();
+    if (filingsBox) filingsBox.replaceChildren();
 
     const priced = allRows.filter((r) => r.price > 0);
     const dates = Array.from(new Set(priced.map((r) => r.date).filter(Boolean))).sort();
@@ -366,12 +383,13 @@
     const upcomingEarnings = allRows
       .filter((r) => r.earningsDate && S.isIsoDate(r.earningsDate) && r.earningsDate >= todayIso)
       .sort((a, b) => a.earningsDate.localeCompare(b.earningsDate));
+    const secCovered = allRows.filter((r) => r.sec && r.sec.available).length;
 
     const kpis = [
       {
         label: '1 · Latest Close & Coverage',
         value: latestClose,
-        sub: `${priced.length}/${allRows.length} priced · ${staleFundamentals} stale fundamentals`
+        sub: `${priced.length}/${allRows.length} priced · ${secCovered} SEC XBRL · ${staleFundamentals} stale`
       },
       {
         label: '2 · Price Zones & Targets',
@@ -473,6 +491,63 @@
     }
 
     hiBox.append(b1, b2, b3);
+
+    // Recent SEC Filings Feed (10-K / 10-Q / 8-K, highlighting 8-K Item 2.02 earnings releases)
+    if (filingsBox) {
+      const feed = [];
+      for (const r of allRows) {
+        if (!r.sec || !r.sec.available) continue;
+        const list = Array.isArray(r.sec.recentFilings) && r.sec.recentFilings.length
+          ? r.sec.recentFilings
+          : Array.isArray(r.sec.filings)
+            ? r.sec.filings
+            : [];
+        for (const f of list) {
+          if (f && f.filed && f.url) {
+            feed.push({
+              symbol: r.symbol,
+              form: f.form,
+              filed: f.filed,
+              items: Array.isArray(f.items) ? f.items : [],
+              url: f.url
+            });
+          }
+        }
+      }
+      feed.sort((a, b) => String(b.filed).localeCompare(String(a.filed)));
+      if (feed.length) {
+        const box = el('div', 'vc-brief-box');
+        const head = el('div', 'vc-between');
+        head.append(
+          el('h3', '', `Recent SEC EDGAR Filings (${Math.min(6, feed.length)} shown · ${secCovered} U.S. symbols loaded)`),
+          el('span', 'vc-muted', 'Official sec.gov 10-K, 10-Q & 8-K submissions')
+        );
+        const grid = el('div', 'vc-filing-grid');
+        for (const item of feed.slice(0, 6)) {
+          const card = el('div', 'vc-filing-item');
+          const left = el('div', 'vc-row');
+          const symBtn = el('button', '', item.symbol);
+          symBtn.type = 'button';
+          symBtn.style.cssText = 'background:none;border:0;padding:0;color:var(--vc-accent);font-weight:700;cursor:pointer;font-size:inherit';
+          symBtn.onclick = () => openCompanyDetail(item.symbol);
+          const isEarnings8k = item.form === '8-K' && item.items.includes('2.02');
+          const badge = el(
+            'span',
+            'vc-badge ' + (isEarnings8k ? 'vc-badge-good' : item.form === '10-K' ? 'vc-badge-warn' : ''),
+            isEarnings8k ? '8-K 2.02 Earnings' : item.form
+          );
+          left.append(symBtn, badge, el('span', 'vc-muted', item.filed));
+          const link = el('a', '', 'SEC ↗');
+          link.href = item.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          card.append(left, link);
+          grid.append(card);
+        }
+        box.append(head, grid);
+        filingsBox.append(box);
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -845,6 +920,9 @@
       { key: 'debt', label: 'Debt/EBITDA', type: 'x', dir: -1, sectorSensitive: true },
       { key: 'dividendYield', label: 'Dividend Yield', type: 'pct', dir: 0 },
       { key: 'ytdReturn', label: 'YTD Return', type: 'signedPct', dir: 1 },
+      { key: 'alpha3m', label: '3M Alpha vs SPY', type: 'signedPct', dir: 1 },
+      { key: 'beta', label: 'Beta vs SPY', type: 'num', dir: 0 },
+      { key: 'volAnn', label: 'Annualized Volatility', type: 'pct', dir: -1 },
       { key: 'rsi', label: 'RSI-14', type: 'num1', dir: 0 },
       { key: 'videnScore', label: 'Viden Score /100 (Sector-Calibrated)', type: 'score', dir: 1 },
       { key: 'rating', label: 'Snapshot Rating /10', type: 'num1', dir: 1 }
@@ -890,6 +968,33 @@
           : 'Sector-sensitive multiples (P/E, Margin, Debt/EBITDA) suppress peer highlighting across mixed sectors; Viden Score /100 applies sector-calibrated thresholds.'
       )
     );
+
+    // Pairwise Return Correlation Matrix Heatmap (Diversification Check)
+    const corrCard = el('div', 'vc-detail-card');
+    corrCard.style.marginTop = '14px';
+    corrCard.append(el('h3', '', 'Pairwise Daily Return Correlation Matrix (Diversification Check)'));
+    const corrMount = el('div');
+    corrCard.append(corrMount);
+    box.append(corrCard);
+
+    const initialSeries = pickedRows.map((r) => ({ symbol: r.symbol, ohlcv: r.ohlcv || [] }));
+    C.renderCorrelationHeatmap(corrMount, M.computeCorrelationMatrix(initialSeries, 30));
+
+    // Hydrate full IndexedDB OHLCV history in background if any symbol was trimmed in localStorage
+    const needsIdb = pickedRows.some((r) => !Array.isArray(r.ohlcv) || r.ohlcv.length < 120);
+    if (needsIdb) {
+      Promise.all(
+        pickedRows.map(async (r) => {
+          const hist = await S.getHistoryEntry(r.symbol);
+          const full = hist && Array.isArray(hist.ohlcv) && hist.ohlcv.length > (r.ohlcv ? r.ohlcv.length : 0) ? hist.ohlcv : r.ohlcv || [];
+          return { symbol: r.symbol, ohlcv: full };
+        })
+      ).then((hydratedSeries) => {
+        if (corrMount.isConnected) {
+          C.renderCorrelationHeatmap(corrMount, M.computeCorrelationMatrix(hydratedSeries, 30));
+        }
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1229,20 +1334,73 @@
     }
     content.append(summaryCard);
 
-    // 2. Price Chart + Historical Valuation Bands
+    // 2. Price Chart (with optional Median / ±1σ P/E Channel) + Quarterly Rolling P/E Bands & Peak-Cycle Check
+    const peStats = M.computeHistoricalPeStats(
+      r.sec && r.sec.annualHistory,
+      r.ohlcv,
+      r.sec && r.sec.quarterlyTtmHistory
+    );
     const chartGrid = el('div', 'vc-detail-grid');
     const pCard = el('div', 'vc-detail-card');
-    pCard.append(el('h3', '', 'Historical Price, Moving Averages & Entry Zones'));
+    const pHead = el('div', 'vc-between');
+    pHead.style.marginBottom = '6px';
+    pHead.append(el('h3', '', 'Historical Price, Moving Averages & Entry Zones'));
     const pChart = el('div');
-    C.renderPriceChart(pChart, r, r.zonesInfo);
-    pCard.append(pChart);
+    const renderP = () => {
+      const overlay =
+        showPePriceChannel && peStats && peStats.medianPe > 0
+          ? {
+              medianPe: peStats.medianPe,
+              minus1SigmaPe: peStats.minus1SigmaPe,
+              plus1SigmaPe: peStats.plus1SigmaPe,
+              ttmEps: (r.sec && r.sec.ttm && r.sec.ttm.epsDiluted) || r.ttmEps || (r.price > 0 && r.pe > 0 ? r.price / r.pe : null),
+              points: peStats.points
+            }
+          : null;
+      C.renderPriceChart(pChart, r, r.zonesInfo, overlay);
+    };
+    if (peStats && peStats.medianPe > 0) {
+      const togLbl = el('label', 'vc-toggle-inline');
+      const tog = document.createElement('input');
+      tog.type = 'checkbox';
+      tog.checked = showPePriceChannel;
+      tog.onchange = () => {
+        showPePriceChannel = tog.checked;
+        renderP();
+      };
+      togLbl.append(tog, document.createTextNode('Overlay Median / ±1σ P/E Channel'));
+      pHead.append(togLbl);
+    }
+    pCard.append(pHead, pChart);
+    renderP();
 
     const vCard = el('div', 'vc-detail-card');
-    vCard.append(el('h3', '', 'Historical Point-in-Time P/E Bands'));
+    vCard.append(
+      el(
+        'h3',
+        '',
+        peStats && peStats.frequency === 'quarterly-rolling-ttm'
+          ? 'Quarterly Rolling 10-Q TTM P/E Bands (±1σ)'
+          : 'Historical Point-in-Time P/E Bands'
+      )
+    );
     const vChart = el('div');
-    const peStats = M.computeHistoricalPeStats(r.sec && r.sec.annualHistory, r.ohlcv);
     C.renderValuationBandsChart(vChart, peStats, r.pe, r.pe5);
     vCard.append(vChart);
+
+    // Peak-Cycle / Normalized-Margin P/E Check (#1)
+    const cycle = M.computePeakCycleCheck(r);
+    if (cycle && cycle.available) {
+      const cCls =
+        cycle.status === 'peak-caution'
+          ? 'vc-callout-peak'
+          : cycle.status === 'trough-opportunity'
+            ? 'vc-callout-trough'
+            : 'vc-callout-neutral';
+      const cBox = el('div', cCls);
+      cBox.append(el('strong', '', `${cycle.label}: `), document.createTextNode(cycle.summary));
+      vCard.append(cBox);
+    }
     chartGrid.append(pCard, vCard);
     content.append(chartGrid);
 
@@ -1291,6 +1449,71 @@
     }
     techCard.append(techGrid);
     content.append(techCard);
+
+    // 2c. Relative Strength, Beta & Volatility vs. SPY & Sector ETF (#3)
+    const sectorBench = M.pickSectorBenchmark(r.theme || r.sector);
+    const rsSpy = benchmarkCache.SPY ? M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache.SPY, 'SPY') : null;
+    const rsSector =
+      sectorBench !== 'SPY' && benchmarkCache[sectorBench]
+        ? M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache[sectorBench], sectorBench)
+        : null;
+    const rsCard = el('div', 'vc-detail-card');
+    rsCard.style.marginBottom = '14px';
+    const rsHead = el('div', 'vc-between');
+    rsHead.append(el('h3', '', `Relative Strength, Beta & Volatility vs. SPY${sectorBench !== 'SPY' ? ` & ${sectorBench}` : ''}`));
+    if (!rsSpy || !rsSpy.available) {
+      const bLoadBench = el('button', 'vc-btn vc-btn-sm', 'Load Benchmarks (SPY/XLU/XLI/SMH)');
+      bLoadBench.type = 'button';
+      bLoadBench.onclick = async () => {
+        bLoadBench.disabled = true;
+        bLoadBench.textContent = 'Loading...';
+        await loadBenchmarks();
+        if (activeDetailSymbol === sym) openCompanyDetail(sym);
+      };
+      rsHead.append(bLoadBench);
+    }
+    rsCard.append(rsHead);
+
+    const activeRsList = [rsSpy, rsSector].filter((x) => x && x.available);
+    if (activeRsList.length) {
+      const lead = rsSector && rsSector.available ? rsSector : rsSpy;
+      const diagCls = lead.tone === 'warn' ? 'vc-callout-peak' : lead.tone === 'good' ? 'vc-callout-trough' : 'vc-callout-neutral';
+      const diag = el('div', diagCls);
+      diag.style.marginBottom = '10px';
+      diag.append(el('strong', '', 'Pullback Diagnostic: '), document.createTextNode(lead.diagnostic));
+      rsCard.append(diag);
+
+      const rsTbl = el('table', 'vc-mini-table');
+      rsTbl.innerHTML = '<thead><tr><th>Benchmark</th><th>1M Alpha</th><th>3M Alpha</th><th>6M Alpha</th><th>1Y Alpha</th><th>Beta</th><th>Ann Vol</th><th>Corr (r)</th><th>Overlap</th></tr></thead>';
+      const rtb = rsTbl.createTBody();
+      for (const rs of activeRsList) {
+        const tr = rtb.insertRow();
+        const fmtA = (h) => (h ? `${h.alphaPct > 0 ? '+' : ''}${h.alphaPct.toFixed(1)}%` : '—');
+        tr.append(
+          el('td', '', rs.benchmark),
+          el('td', rs.horizons.m1 ? (rs.horizons.m1.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m1)),
+          el('td', rs.horizons.m3 ? (rs.horizons.m3.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m3)),
+          el('td', rs.horizons.m6 ? (rs.horizons.m6.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m6)),
+          el('td', rs.horizons.y1 ? (rs.horizons.y1.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.y1)),
+          el('td', '', rs.beta != null ? rs.beta.toFixed(2) : '—'),
+          el('td', '', rs.volatilityPct != null ? `${rs.volatilityPct.toFixed(1)}%` : '—'),
+          el('td', '', rs.correlation != null ? rs.correlation.toFixed(2) : '—'),
+          el('td', '', `${rs.overlapDays}d`)
+        );
+      }
+      const rsWrap = el('div', 'vc-table-scroll');
+      rsWrap.append(rsTbl);
+      rsCard.append(rsWrap);
+    } else {
+      rsCard.append(
+        el(
+          'p',
+          'vc-muted',
+          'Click "Load Benchmarks" to align daily returns against SPY, XLU (Utilities), XLI (Industrials/Grid), and SMH (Semis) on overlapping trading sessions.'
+        )
+      );
+    }
+    content.append(rsCard);
 
     // 3. Viden Score Breakdown + Entry Zones + Growth-at-Discount Audit
     const analyticsGrid = el('div', 'vc-detail-grid');
@@ -1367,34 +1590,97 @@
     analyticsGrid.append(scCard, zCard);
     content.append(analyticsGrid);
 
-    // 4. SEC EDGAR Filings & Reported Financials
+    // 4. SEC EDGAR Earnings Quality, Forensics & Reported Filings (#2 & #6)
     if (r.sec) {
       const secCard = el('div', 'vc-detail-card');
       secCard.style.marginBottom = '14px';
-      secCard.append(el('h3', '', `SEC EDGAR XBRL Company Facts (${r.sec.entityName || sym})`));
+      secCard.append(el('h3', '', `SEC EDGAR Earnings Quality, Forensics & Filings (${r.sec.entityName || sym})`));
       if (!r.sec.available) {
         secCard.append(el('p', 'vc-muted', r.sec.reason || 'SEC EDGAR facts unavailable for this listing.'));
       } else {
         const ttm = r.sec.ttm || {};
         const bs = r.sec.balanceSheet || {};
-        const fmtB = (v) => (typeof v === 'number' ? `$${(v / 1e9).toFixed(2)}B` : '—');
+        const fq = M.computeForensicsQuality(r);
+        const fmtB = (v) => (typeof v === 'number' ? `${v < 0 ? '-' : ''}$${(Math.abs(v) / 1e9).toFixed(2)}B` : '—');
         secCard.append(
           el(
             'p',
             'vc-muted',
             `As-of Period: ${r.sec.asOfPeriod || '—'} · Latest Filed: ${r.sec.latestFiledDate || '—'} · Method: ${ttm.periodMethod || '—'} · Currency: ${r.sec.currency || 'USD'}`
-          ),
-          el(
-            'p',
-            '',
-            `TTM Revenue: ${fmtB(ttm.revenue)} (${ttm.revenueYoYPct != null ? ttm.revenueYoYPct + '% YoY' : '—'}) · TTM FCF: ${fmtB(ttm.fcf)} · TTM Diluted EPS: ${ttm.epsDiluted != null ? ttm.epsDiluted.toFixed(2) : '—'} · Cash: ${fmtB(bs.cashAndEquivalents)} · Total Debt: ${fmtB(bs.totalDebt)} · ROIC: ${bs.roicPct != null ? bs.roicPct + '%' : '—'}`
           )
         );
-        if (Array.isArray(r.sec.filings) && r.sec.filings.length) {
+
+        // Deterministic Quality Flags
+        if (fq.available && fq.flags.length) {
+          const fBar = el('div', 'vc-forensics-flags');
+          for (const fl of fq.flags) {
+            const cls = fl.severity === 'good' ? 'vc-badge-good' : fl.severity === 'bad' ? 'vc-badge-bad' : 'vc-badge-warn';
+            fBar.append(el('span', `vc-badge ${cls}`, fl.label));
+          }
+          secCard.append(fBar);
+        }
+
+        // Forensics & Cash Quality Grid
+        const fGrid = el('div', 'vc-tech-grid');
+        const fCells = [
+          ['TTM Revenue', `${fmtB(ttm.revenue)} (${ttm.revenueYoYPct != null ? (ttm.revenueYoYPct > 0 ? '+' : '') + ttm.revenueYoYPct + '%' : '—'})`],
+          ['TTM FCF / Diluted EPS', `${fmtB(ttm.fcf)} / ${ttm.epsDiluted != null ? ttm.epsDiluted.toFixed(2) : '—'}`],
+          ['FCF / Net Income', fq.fcfConversionPct != null ? `${fq.fcfConversionPct}%` : '—'],
+          ['SBC (% Rev / % FCF)', `${fq.sbcPctRevenue != null ? fq.sbcPctRevenue + '%' : '—'} / ${fq.sbcPctFcf != null ? fq.sbcPctFcf + '%' : '—'}`],
+          ['True FCF (ex-SBC)', fq.trueFcfExSbc != null ? `${fmtB(fq.trueFcfExSbc)}${fq.trueFcfYieldPct != null ? ' (' + fq.trueFcfYieldPct + '% yld)' : ''}` : '—'],
+          ['Share Count CAGR', fq.shareCountCagrPct != null ? `${fq.shareCountCagrPct > 0 ? '+' : ''}${fq.shareCountCagrPct}%/yr (${fq.shareCountSpanYears || '?'}Y)` : '—'],
+          ['Gross / Op / Net Margin', `${fq.grossMarginPct != null ? fq.grossMarginPct + '%' : '—'} / ${fq.operatingMarginPct != null ? fq.operatingMarginPct + '%' : '—'} / ${fq.netMarginPct != null ? fq.netMarginPct + '%' : '—'}`],
+          ['Net Debt / Int Cov', `${fmtB(fq.netDebt)} / ${fq.interestCoverage != null ? fq.interestCoverage + 'x' : '—'}`]
+        ];
+        for (const [lbl, val] of fCells) {
+          const c = el('div', 'vc-tech-cell');
+          c.append(el('small', '', lbl), el('strong', '', val));
+          fGrid.append(c);
+        }
+        secCard.append(fGrid);
+
+        // 5-Year Margin & Share Trajectory Table
+        if (Array.isArray(r.sec.annualHistory) && r.sec.annualHistory.length >= 2) {
+          const histDet = el('details', 'vc-chart-table-wrap');
+          histDet.open = true;
+          histDet.append(el('summary', '', `Multi-Year Margin, SBC & Share Trajectory (${r.sec.annualHistory.length} fiscal years · SEC 10-K)`));
+          const hTbl = el('table', 'vc-mini-table');
+          hTbl.innerHTML = '<thead><tr><th>FY</th><th>Revenue</th><th>Gross %</th><th>Op %</th><th>Net %</th><th>FCF</th><th>SBC</th><th>Diluted Shs</th></tr></thead>';
+          const htb = hTbl.createTBody();
+          for (const fy of r.sec.annualHistory) {
+            const tr = htb.insertRow();
+            tr.append(
+              el('td', '', `FY${fy.fiscalYear}`),
+              el('td', '', fmtB(fy.revenue)),
+              el('td', '', fy.grossMarginPct != null ? `${fy.grossMarginPct}%` : '—'),
+              el('td', '', fy.operatingMarginPct != null ? `${fy.operatingMarginPct}%` : '—'),
+              el('td', '', fy.netMarginPct != null ? `${fy.netMarginPct}%` : '—'),
+              el('td', '', fmtB(fy.fcf)),
+              el('td', '', fmtB(fy.sbc)),
+              el('td', '', fy.dilutedShares ? `${(fy.dilutedShares / 1e6).toFixed(1)}M` : '—')
+            );
+          }
+          const hWrap = el('div', 'vc-table-scroll');
+          hWrap.append(hTbl);
+          histDet.append(hWrap);
+          secCard.append(histDet);
+        }
+
+        // Direct SEC Filings (Recent 10-K / 10-Q / 8-K submissions + XBRL filings)
+        const filingLinks =
+          Array.isArray(r.sec.recentFilings) && r.sec.recentFilings.length
+            ? r.sec.recentFilings
+            : Array.isArray(r.sec.filings)
+              ? r.sec.filings
+              : [];
+        if (filingLinks.length) {
           const fRow = el('div', 'vc-row');
-          fRow.append(el('span', 'vc-eyebrow', 'Direct Filings:'));
-          for (const f of r.sec.filings.slice(0, 4)) {
-            const a = el('a', 'vc-btn vc-btn-sm', `${f.form} (${f.filed}) ↗`);
+          fRow.style.marginTop = '10px';
+          fRow.append(el('span', 'vc-eyebrow', 'Direct SEC Filings:'));
+          for (const f of filingLinks.slice(0, 6)) {
+            const isEarnings8k = f.form === '8-K' && Array.isArray(f.items) && f.items.includes('2.02');
+            const label = isEarnings8k ? `8-K 2.02 (${f.filed}) ↗` : `${f.form} (${f.filed}) ↗`;
+            const a = el('a', 'vc-btn vc-btn-sm' + (isEarnings8k ? ' vc-btn-gold' : ''), label);
             a.href = f.url;
             a.target = '_blank';
             a.rel = 'noopener noreferrer';
@@ -1952,11 +2238,11 @@
     return payload;
   }
 
-  async function fetchSecForSymbol(sym) {
+  async function fetchSecForSymbol(sym, quiet) {
     const res = await fetch(`/api/capital/fundamentals?symbol=${encodeURIComponent(sym)}`);
     if (!res.ok) {
-      setStatus(`SEC EDGAR lookup for ${sym} returned HTTP ${res.status}; local fundamentals preserved.`);
-      return;
+      if (!quiet) setStatus(`SEC EDGAR lookup for ${sym} returned HTTP ${res.status}; local fundamentals preserved.`);
+      return { ok: false, available: false };
     }
     const sec = await res.json();
     const cur = state.data[sym] || { symbol: sym };
@@ -1969,6 +2255,11 @@
         if (sec.ttm.revenueYoYPct != null && cur.growth == null) cur.growth = sec.ttm.revenueYoYPct;
         if (sec.ttm.epsYoYPct != null && cur.epsGrowth == null) cur.epsGrowth = sec.ttm.epsYoYPct;
         if (sec.ttm.operatingMarginPct != null && cur.margin == null) cur.margin = sec.ttm.operatingMarginPct;
+        if (sec.ttm.grossMarginPct != null) cur.grossMargin = sec.ttm.grossMarginPct;
+        if (sec.ttm.netMarginPct != null) cur.netMargin = sec.ttm.netMarginPct;
+      }
+      if (sec.forensics) {
+        if (sec.forensics.shareCountCagrPct != null) cur.dilutionPct = sec.forensics.shareCountCagrPct;
       }
       if (sec.balanceSheet) {
         if (sec.balanceSheet.dilutedShares > 0) {
@@ -1983,13 +2274,127 @@
         if (sec.balanceSheet.interestCoverage != null) cur.interestCoverage = sec.balanceSheet.interestCoverage;
       }
       cur.provenance = { ...(cur.provenance || {}), sec: sec.provenance };
-      setStatus(`Loaded SEC EDGAR facts for ${sym} (as of ${sec.asOfPeriod}).`);
-    } else {
+      if (!quiet) setStatus(`Loaded SEC EDGAR facts for ${sym} (as of ${sec.asOfPeriod}).`);
+    } else if (!quiet) {
       setStatus(`${sym}: ${sec.reason || 'Not covered by SEC EDGAR.'}`);
     }
     state.data[sym] = cur;
     await S.saveHistoryEntry(sym, { sec });
-    persist();
+    if (!quiet) persist();
+    return { ok: true, available: Boolean(sec.available) };
+  }
+
+  function isLikelyForeignListing(sym) {
+    // Allow U.S. share-class suffixes like BRK.B / BF.A; skip non-US exchange suffixes (.DE, .PA, .L, .TO, .T, .HK, etc.)
+    const m = String(sym || '').toUpperCase().match(/\.([A-Z]{1,4})$/);
+    if (!m) return false;
+    return !['A', 'B'].includes(m[1]);
+  }
+
+  async function refreshSecActiveList() {
+    if (isRefreshing) return;
+    if (state.settings.offlineMode) {
+      setStatus('Offline Mode is enabled. Switch to Online Mode to fetch official SEC EDGAR filings.');
+      return;
+    }
+    const syms = currentList().symbols || [];
+    if (!syms.length) {
+      setStatus('Add U.S. ticker symbols or import a watchlist before fetching SEC EDGAR facts.');
+      return;
+    }
+    const usSyms = syms.filter((s) => !isLikelyForeignListing(s));
+    const skippedForeign = syms.length - usSyms.length;
+    if (!usSyms.length) {
+      setStatus(`All ${skippedForeign} symbol(s) in this list are non-U.S. listings without SEC EDGAR XBRL coverage.`);
+      return;
+    }
+    isRefreshing = true;
+    const secBtn = $('refreshSecBtn');
+    if (secBtn) secBtn.disabled = true;
+    let ok = 0;
+    let unavailable = 0;
+    let fail = 0;
+
+    for (let i = 0; i < usSyms.length; i += 1) {
+      const s = usSyms[i];
+      $('syncStatus').textContent = `SEC EDGAR ${i + 1}/${usSyms.length} (${s})...`;
+      try {
+        const res = await fetchSecForSymbol(s, true);
+        if (res.ok && res.available) ok += 1;
+        else if (res.ok) unavailable += 1;
+        else fail += 1;
+      } catch {
+        fail += 1;
+      }
+      // Respect SEC EDGAR fair-access pacing (~3 req/s client-side, plus server pacer)
+      if (i < usSyms.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 280));
+      }
+    }
+
+    isRefreshing = false;
+    if (secBtn) secBtn.disabled = false;
+    S.saveState(state);
+    const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    $('syncStatus').textContent = `SEC sync ${stamp} · ${ok} loaded, ${unavailable} non-filer, ${skippedForeign} foreign skipped.`;
+    setStatus(
+      `SEC EDGAR batch complete: ${ok} U.S. symbols updated` +
+        (unavailable ? `, ${unavailable} unavailable` : '') +
+        (fail ? `, ${fail} failed` : '') +
+        (skippedForeign ? `, ${skippedForeign} non-U.S. skipped.` : '.')
+    );
+    renderAll();
+  }
+
+  async function hydrateBenchmarksFromIdb() {
+    let loaded = 0;
+    for (const b of BENCHMARK_SYMBOLS) {
+      const entry = await S.getHistoryEntry(`__BENCH_${b}`);
+      if (entry && Array.isArray(entry.ohlcv) && entry.ohlcv.length >= 22) {
+        benchmarkCache[b] = entry.ohlcv;
+        loaded += 1;
+      }
+    }
+    if (loaded > 0) renderAll();
+  }
+
+  async function loadBenchmarks() {
+    if (isRefreshing) return;
+    if (state.settings.offlineMode) {
+      setStatus('Offline Mode is enabled. Switch to Online Mode to fetch SPY/XLU/XLI/SMH benchmarks.');
+      return;
+    }
+    isRefreshing = true;
+    const btn = $('loadBenchBtn');
+    if (btn) btn.disabled = true;
+    let ok = 0;
+    let fail = 0;
+
+    for (let i = 0; i < BENCHMARK_SYMBOLS.length; i += 1) {
+      const b = BENCHMARK_SYMBOLS[i];
+      $('syncStatus').textContent = `Benchmarks ${i + 1}/${BENCHMARK_SYMBOLS.length} (${b})...`;
+      try {
+        const res = await fetch(`/api/capital?symbol=${encodeURIComponent(b)}&range=2y`);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const payload = await res.json();
+        if (Array.isArray(payload.ohlcv) && payload.ohlcv.length >= 22) {
+          benchmarkCache[b] = payload.ohlcv;
+          await S.saveHistoryEntry(`__BENCH_${b}`, { ohlcv: payload.ohlcv });
+          ok += 1;
+        } else {
+          fail += 1;
+        }
+      } catch {
+        fail += 1;
+      }
+    }
+
+    isRefreshing = false;
+    if (btn) btn.disabled = false;
+    const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    $('syncStatus').textContent = `Benchmarks ${stamp} · ${ok}/${BENCHMARK_SYMBOLS.length} loaded (${BENCHMARK_SYMBOLS.join('/')}).`;
+    setStatus(`Loaded ${ok}/${BENCHMARK_SYMBOLS.length} benchmark ETFs for alpha, beta, volatility, and correlation.` + (fail ? ` (${fail} failed)` : ''));
+    renderAll();
   }
 
   async function refreshActiveList() {
@@ -2360,7 +2765,20 @@
     state = applied.state;
     const idx = state.lists.findIndex((l) => l.name === 'Synthetic Demo Watchlist');
     if (idx >= 0) state.activeListIndex = idx;
-    persist('Loaded Synthetic Public Demo (6 fictional companies — zero private data).');
+    // Persist full 2Y OHLCV & SEC demo snapshots to IndexedDB and seed synthetic benchmarks
+    for (const rec of demo.records || []) {
+      if (rec && rec.symbol) {
+        S.saveHistoryEntry(rec.symbol, { ohlcv: rec.ohlcv, ...(rec.sec ? { sec: rec.sec } : {}) });
+      }
+    }
+    if (typeof S.buildSyntheticBenchmarkOhlcv === 'function') {
+      for (const b of BENCHMARK_SYMBOLS) {
+        const bars = S.buildSyntheticBenchmarkOhlcv(b);
+        benchmarkCache[b] = bars;
+        S.saveHistoryEntry(`__BENCH_${b}`, { ohlcv: bars });
+      }
+    }
+    persist('Loaded Synthetic Public Demo (6 fictional companies + synthetic SPY/XLI/XLU/SMH benchmarks — zero private data).');
   }
 
   // -------------------------------------------------------------------------
@@ -2434,6 +2852,8 @@
 
   $('alertsBtn').onclick = openAlertsModal;
   $('refreshBtn').onclick = refreshActiveList;
+  if ($('refreshSecBtn')) $('refreshSecBtn').onclick = refreshSecActiveList;
+  if ($('loadBenchBtn')) $('loadBenchBtn').onclick = loadBenchmarks;
   $('addSymbolsBtn').onclick = openAddSymbolsModal;
   $('demoBtn').onclick = loadSyntheticDemo;
   $('scoreWeightsBtn').onclick = openScoreWeightsModal;
@@ -2687,6 +3107,7 @@
   // Initial Boot
   applyThemeAndOfflineUi();
   renderAll();
+  hydrateBenchmarksFromIdb();
   if (boot.migratedFromV1) {
     setStatus(`Migrated viden.capital.v1 safely (backup stored at ${boot.backupKey}).`);
   } else if (boot.storageUnavailable) {
