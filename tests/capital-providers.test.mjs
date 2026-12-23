@@ -91,6 +91,61 @@ test('daily-refresh preserves previous good snapshot on provider failure and blo
   assert.match(splitRec.splitWarning, /Split detected/);
 });
 
-test('TypeScript provider & SEC EDGAR modules compile cleanly under tsc', () => {
+test('TypeScript provider, FX, & SEC EDGAR modules compile and execute cleanly', async () => {
   execFileSync('npx', ['tsc', '--noEmit'], { stdio: 'pipe' });
+
+  // Compile sec-edgar.ts and fx.ts to a temp dir in CommonJS to unit-test exported helpers directly
+  const outDir = mkdtempSync(join(tmpdir(), 'viden-ts-check-'));
+  execFileSync(
+    'npx',
+    [
+      'tsc',
+      '--module', 'commonjs',
+      '--target', 'es2020',
+      '--moduleResolution', 'node',
+      '--esModuleInterop',
+      '--skipLibCheck',
+      '--outDir', outDir,
+      'src/lib/capital/sec-edgar.ts',
+      'src/pages/api/capital/fx.ts'
+    ],
+    { stdio: 'pipe' }
+  );
+
+  const { createRequire } = await import('node:module');
+  const req = createRequire(import.meta.url);
+  const fxMod = req(join(outDir, 'pages/api/capital/fx.js'));
+  const secMod = req(join(outDir, 'lib/capital/sec-edgar.js'));
+
+  // Test ECB Daily XML parsing to USD conversion rates
+  const sampleEcbXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <gesmes:Envelope><Cube><Cube time="2026-12-21">
+      <Cube currency="USD" rate="1.1000"/>
+      <Cube currency="GBP" rate="0.8500"/>
+      <Cube currency="JPY" rate="165.00"/>
+    </Cube></Cube></gesmes:Envelope>`;
+  const parsedFx = fxMod.parseEcbXmlRatesToUsd(sampleEcbXml);
+  assert.ok(parsedFx);
+  assert.equal(parsedFx.asOfDate, '2026-12-21');
+  assert.equal(parsedFx.ratesToUsd.USD, 1);
+  assert.equal(parsedFx.ratesToUsd.EUR, 1.1);
+  assert.ok(Math.abs(parsedFx.ratesToUsd.GBP - 1.1 / 0.85) < 0.001);
+
+  // Test SEC submissions parser (10-K / 10-Q / 8-K Item 2.02 extraction)
+  const parsedFilings = secMod.parseRecentSubmissionsFilings('0000789019', {
+    filings: {
+      recent: {
+        form: ['8-K', '10-Q', '4', '10-K'],
+        filingDate: ['2026-12-12', '2026-10-30', '2026-10-28', '2026-07-30'],
+        reportDate: ['2026-12-12', '2026-09-30', '2026-10-28', '2026-06-30'],
+        accessionNumber: ['0001-26-000100', '0001-26-000090', '0001-26-000080', '0001-26-000050'],
+        items: [['2.02', '9.01'], [], [], []]
+      }
+    }
+  });
+  assert.equal(parsedFilings.length, 3); // Form 4 filtered out
+  assert.equal(parsedFilings[0].form, '8-K');
+  assert.deepEqual(parsedFilings[0].items, ['2.02', '9.01']);
+  assert.match(parsedFilings[0].url, /sec\.gov\/Archives\/edgar\/data\/789019/);
 });
+

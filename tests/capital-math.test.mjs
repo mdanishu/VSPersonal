@@ -299,3 +299,138 @@ test('Price/FCF, distinct-snapshot change alerts, and 6-case scenario weight hel
   assert.equal(w6.length, 6);
   assert.equal(w6.reduce((a, b) => a + b, 0), 100);
 });
+
+test('Quarterly rolling 10-Q TTM P/E bands compute median and ±1σ without look-ahead bias', () => {
+  const ohlcv = [
+    ['2025-02-20', 90, 92, 88, 90, 1000],
+    ['2025-05-06', 100, 102, 98, 100, 1000],
+    ['2025-08-05', 110, 112, 108, 110, 1000],
+    ['2025-11-04', 120, 122, 118, 120, 1000],
+    ['2026-02-19', 105, 107, 103, 105, 1000]
+  ];
+  const quarterly = [
+    { periodEnd: '2024-12-31', filed: '2025-02-20', form: '10-K', ttmEps: 4.5 },  // P/E 20.0
+    { periodEnd: '2025-03-31', filed: '2025-05-06', form: '10-Q', ttmEps: 5.0 },  // P/E 20.0
+    { periodEnd: '2025-06-30', filed: '2025-08-05', form: '10-Q', ttmEps: 4.4 },  // P/E 25.0
+    { periodEnd: '2025-09-30', filed: '2025-11-04', form: '10-Q', ttmEps: 4.0 },  // P/E 30.0
+    { periodEnd: '2025-12-31', filed: '2026-02-19', form: '10-K', ttmEps: -1.0 }  // Loss excluded!
+  ];
+  const stats = M.computeHistoricalPeStats([], ohlcv, quarterly);
+  assert.equal(stats.frequency, 'quarterly-rolling-ttm');
+  assert.equal(stats.sampleCount, 4);
+  assert.equal(stats.lossPeriods, 1);
+  assert.equal(stats.medianPe, 22.5);
+  assert.equal(stats.averagePe, 23.75);
+  assert.ok(stats.plus1SigmaPe > stats.medianPe && stats.minus1SigmaPe < stats.medianPe);
+});
+
+test('Peak-Cycle normalized-margin P/E check flags peak-caution and trough-opportunity accurately', () => {
+  const peak = M.computePeakCycleCheck({
+    marketCap: 20e9,
+    pe: 12.5,
+    sec: {
+      available: true,
+      ttm: { revenue: 10e9, netIncome: 1.6e9, netMarginPct: 16.0 },
+      forensics: { avgNetMargin5yPct: 10.0 }
+    }
+  });
+  assert.equal(peak.available, true);
+  assert.equal(peak.status, 'peak-caution');
+  assert.equal(peak.normalizedPe, 20);
+
+  const trough = M.computePeakCycleCheck({
+    marketCap: 20e9,
+    pe: 40.0,
+    sec: {
+      available: true,
+      ttm: { revenue: 10e9, netIncome: 0.5e9, netMarginPct: 5.0 },
+      forensics: { avgNetMargin5yPct: 12.0 }
+    }
+  });
+  assert.equal(trough.available, true);
+  assert.equal(trough.status, 'trough-opportunity');
+  assert.ok(trough.normalizedPe < 20);
+});
+
+test('SEC Forensics quality check computes True FCF ex-SBC yield and flags SBC/dilution/cash conversion', () => {
+  const fq = M.computeForensicsQuality({
+    marketCap: 20e9,
+    sec: {
+      available: true,
+      ttm: { revenue: 6e9, grossMarginPct: 44, operatingMarginPct: 20, netMarginPct: 16, sbc: 0.35e9 },
+      balanceSheet: { cashAndEquivalents: 1e9, totalDebt: 2.5e9, interestCoverage: 2.4 },
+      forensics: {
+        fcfConversionPct: 62,
+        sbcPctRevenue: 5.8,
+        sbcPctFcf: 43.8,
+        trueFcfExSbc: 0.45e9,
+        shareCountCagrPct: 3.1,
+        shareCountSpanYears: 4
+      }
+    }
+  });
+  assert.equal(fq.available, true);
+  assert.equal(fq.trueFcfYieldPct, 2.25);
+  assert.equal(fq.netDebt, 1.5e9);
+  assert.ok(fq.flags.some((f) => /Low Cash Conversion/i.test(f.label)));
+  assert.ok(fq.flags.some((f) => /Heavy SBC Drag/i.test(f.label)));
+  assert.ok(fq.flags.some((f) => /Share Dilution/i.test(f.label)));
+  assert.ok(fq.flags.some((f) => /Tight Interest Coverage/i.test(f.label)));
+});
+
+test('Relative strength, beta, volatility, and pairwise correlation align strictly on overlapping dates', () => {
+  // Build 80 trading days where stock = 2x benchmark daily move (beta ~ 2.0, r ~ 1.0)
+  // and inject an unmatched holiday date in stock to prove strict date alignment
+  const bench = [];
+  const stock = [];
+  const inverse = [];
+  let bp = 100;
+  let sp = 100;
+  let ip = 100;
+  const start = new Date('2026-01-02T12:00:00Z');
+  let cur = new Date(start.getTime());
+  let idx = 0;
+  while (bench.length < 80) {
+    const dow = cur.getUTCDay();
+    if (dow !== 0 && dow !== 6) {
+      const dt = cur.toISOString().slice(0, 10);
+      const r = ((idx % 5) - 2) * 0.008 + 0.001;
+      bp = bp * (1 + r);
+      sp = sp * (1 + 2 * r);
+      ip = ip * (1 - r);
+      bench.push([dt, bp, bp, bp, Number(bp.toFixed(4)), 1000]);
+      stock.push([dt, sp, sp, sp, Number(sp.toFixed(4)), 1000]);
+      inverse.push([dt, ip, ip, ip, Number(ip.toFixed(4)), 1000]);
+      idx += 1;
+    }
+    cur.setUTCDate(cur.getUTCDate() + 1);
+  }
+  // Inject unmatched foreign-holiday bar into stock only
+  stock.push(['2025-12-26', 99, 99, 99, 99, 100]);
+
+  const rs = M.computeRelativeStrengthAndRisk(stock, bench, 'SPY');
+  assert.equal(rs.available, true);
+  assert.equal(rs.overlapDays, 80);
+  assert.ok(Math.abs(rs.beta - 2.0) < 0.05, `Expected beta ~2.0, got ${rs.beta}`);
+  assert.ok(rs.correlation >= 0.99);
+  assert.ok(rs.volatilityPct > 0);
+  assert.ok(rs.horizons.m3 && typeof rs.horizons.m3.alphaPct === 'number');
+
+  const corr = M.computeCorrelationMatrix([
+    { symbol: 'SYN_A', ohlcv: stock },
+    { symbol: 'SYN_B', ohlcv: bench },
+    { symbol: 'SYN_INV', ohlcv: inverse },
+    { symbol: 'SYN_SHORT', ohlcv: stock.slice(-10) }
+  ], 30);
+  assert.equal(corr.matrix[0][0], 1);
+  assert.ok(corr.matrix[0][1] >= 0.99);
+  assert.ok(corr.matrix[0][2] <= -0.99);
+  assert.equal(corr.matrix[0][3], null); // <30 overlapping sessions -> null!
+  assert.equal(corr.highPairs.length, 1);
+  assert.equal(corr.highPairs[0].a, 'SYN_A');
+  assert.equal(corr.highPairs[0].b, 'SYN_B');
+  assert.equal(M.pickSectorBenchmark('Nuclear & Independent Power'), 'XLU');
+  assert.equal(M.pickSectorBenchmark('AI Semiconductors'), 'SMH');
+  assert.equal(M.pickSectorBenchmark('Grid Equipment & Transformers'), 'XLI');
+});
+

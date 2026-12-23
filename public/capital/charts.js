@@ -268,9 +268,9 @@
   }
 
   // -------------------------------------------------------------------------
-  // 3. Historical Price + Moving Averages + Entry Zones + Target Line
+  // 3. Historical Price + Moving Averages + Entry Zones + Optional P/E Channel
   // -------------------------------------------------------------------------
-  function renderPriceChart(container, record, zonesResult) {
+  function renderPriceChart(container, record, zonesResult, peOverlay) {
     container.replaceChildren();
     const ohlcv = Array.isArray(record.ohlcv) && record.ohlcv.length >= 2
       ? record.ohlcv
@@ -280,7 +280,7 @@
 
     if (ohlcv.length < 2) {
       container.append(
-        make('p', 'vc-muted', 'No daily close series loaded yet. Click "Refresh quote" (when online) to fetch 2-year history.')
+        make('p', 'vc-muted', 'No daily close series loaded yet. Click "Refresh Quote (5Y)" (when online) to fetch history.')
       );
       return;
     }
@@ -300,12 +300,59 @@
         extraVals.push(z.low, z.high);
       }
     }
+
+    // Optional point-in-time P/E price channel (Median P/E & ±1σ * TTM EPS)
+    let peSeries = null;
+    if (peOverlay && peOverlay.medianPe > 0) {
+      const qPts = Array.isArray(peOverlay.points)
+        ? peOverlay.points
+            .filter((p) => p && p.filedDate && typeof p.eps === 'number' && p.eps > 0)
+            .slice()
+            .sort((a, b) => String(a.filedDate).localeCompare(String(b.filedDate)))
+        : [];
+      const fallbackEps = typeof peOverlay.ttmEps === 'number' && peOverlay.ttmEps > 0 ? peOverlay.ttmEps : null;
+      const medArr = [];
+      const loArr = [];
+      const hiArr = [];
+      for (let i = 0; i < dates.length; i += 1) {
+        const dt = dates[i];
+        let eps = fallbackEps;
+        if (qPts.length) {
+          let matched = null;
+          for (let j = 0; j < qPts.length; j += 1) {
+            if (qPts[j].filedDate <= dt) matched = qPts[j].eps;
+            else break;
+          }
+          if (matched !== null) eps = matched;
+          else eps = qPts[0].eps;
+        }
+        if (eps && eps > 0) {
+          medArr.push(eps * peOverlay.medianPe);
+          loArr.push(peOverlay.minus1SigmaPe > 0 ? eps * peOverlay.minus1SigmaPe : null);
+          hiArr.push(peOverlay.plus1SigmaPe > 0 ? eps * peOverlay.plus1SigmaPe : null);
+        } else {
+          medArr.push(null);
+          loArr.push(null);
+          hiArr.push(null);
+        }
+      }
+      if (medArr.some((v) => v !== null)) {
+        peSeries = { medArr, loArr, hiArr };
+        const minClose = Math.min(...closes);
+        const maxClose = Math.max(...closes);
+        for (const v of medArr) {
+          if (v !== null && v >= minClose * 0.4 && v <= maxClose * 2.2) extraVals.push(v);
+        }
+      }
+    }
+
     const allY = closes.concat(extraVals);
     const minY = Math.min(...allY) * 0.96;
     const maxY = Math.max(...allY) * 1.04;
 
     const sx = (i) => pad.left + (i / (closes.length - 1)) * (W - pad.left - pad.right);
     const sy = (v) => H - pad.bottom - ((v - minY) / (maxY - minY || 1)) * (H - pad.top - pad.bottom);
+    const clampY = (v) => Math.max(pad.top, Math.min(H - pad.bottom, sy(v)));
 
     const svg = svgEl('svg', {
       viewBox: `0 0 ${W} ${H}`,
@@ -313,6 +360,62 @@
       role: 'img',
       'aria-label': `Historical close chart for ${record.symbol} in ${record.currency || 'USD'}`
     });
+
+    // Optional P/E ±1σ valuation channel shading & median price line
+    if (peSeries) {
+      const upperPoly = [];
+      const lowerPoly = [];
+      const medLine = [];
+      for (let i = 0; i < closes.length; i += 1) {
+        const x = sx(i).toFixed(1);
+        if (peSeries.medArr[i] !== null) {
+          medLine.push(`${x},${clampY(peSeries.medArr[i]).toFixed(1)}`);
+        }
+        if (peSeries.hiArr[i] !== null && peSeries.loArr[i] !== null) {
+          upperPoly.push(`${x},${clampY(peSeries.hiArr[i]).toFixed(1)}`);
+          lowerPoly.unshift(`${x},${clampY(peSeries.loArr[i]).toFixed(1)}`);
+        }
+      }
+      if (upperPoly.length > 1 && lowerPoly.length > 1) {
+        svg.append(
+          svgEl('polygon', {
+            points: upperPoly.concat(lowerPoly).join(' '),
+            fill: 'rgba(44, 82, 130, 0.10)'
+          })
+        );
+        svg.append(
+          svgEl('polyline', {
+            points: upperPoly.join(' '),
+            fill: 'none',
+            stroke: '#4a6fa5',
+            'stroke-width': 1,
+            'stroke-dasharray': '3,3',
+            opacity: '0.7'
+          })
+        );
+        svg.append(
+          svgEl('polyline', {
+            points: lowerPoly.slice().reverse().join(' '),
+            fill: 'none',
+            stroke: '#4a6fa5',
+            'stroke-width': 1,
+            'stroke-dasharray': '3,3',
+            opacity: '0.7'
+          })
+        );
+      }
+      if (medLine.length > 1) {
+        svg.append(
+          svgEl('polyline', {
+            points: medLine.join(' '),
+            fill: 'none',
+            stroke: '#7c5cbf',
+            'stroke-width': 1.6,
+            'stroke-dasharray': '4,2'
+          })
+        );
+      }
+    }
 
     // Entry zone shading
     if (zonesResult && zonesResult.zones) {
@@ -394,16 +497,17 @@
       );
     });
 
-    const legend = make(
-      'div',
-      'vc-chart-legend',
-      `${closes.length} daily closes (${record.currency || 'USD'}) · Teal line: Close · Gold: SMA-50 · Slate dashed: SMA-200 · Shaded bands: Reference entry zones.`
-    );
-    container.append(svg, legend);
+    const legendText =
+      `${closes.length} daily closes (${record.currency || 'USD'}) · Teal: Close · Gold: SMA-50 · Slate dashed: SMA-200` +
+      (peSeries
+        ? ` · Purple dashed: Median P/E (${peOverlay.medianPe}x) & ±1σ (${peOverlay.minus1SigmaPe}x–${peOverlay.plus1SigmaPe}x) channel.`
+        : ' · Shaded bands: Reference entry zones.');
+
+    container.append(svg, make('div', 'vc-chart-legend', legendText));
   }
 
   // -------------------------------------------------------------------------
-  // 4. Historical P/E Bands Chart (Point-in-Time Annual SEC Filing Aligned)
+  // 4. Historical P/E Bands Chart (Quarterly Rolling 10-Q TTM w/ ±1σ OR Annual 10-K)
   // -------------------------------------------------------------------------
   function renderValuationBandsChart(container, peStats, currentPe, importedPe5) {
     container.replaceChildren();
@@ -419,61 +523,248 @@
     }
 
     const pts = peStats.points;
+    const isQuarterly = peStats.frequency === 'quarterly-rolling-ttm' && pts.length >= 4;
     const W = 680;
-    const H = 190;
-    const pad = { top: 18, right: 56, bottom: 30, left: 20 };
-    const maxY = Math.max(...pts.map((p) => p.pe), currentPe || 0, importedPe5 || 0) * 1.15;
-    const sy = (v) => H - pad.bottom - (v / (maxY || 1)) * (H - pad.top - pad.bottom);
+    const H = 206;
+    const pad = { top: 18, right: 74, bottom: 30, left: 38 };
+
+    const vals = pts.map((p) => p.pe);
+    if (currentPe > 0) vals.push(currentPe);
+    if (peStats.plus1SigmaPe > 0) vals.push(peStats.plus1SigmaPe);
+    if (peStats.minus1SigmaPe > 0) vals.push(peStats.minus1SigmaPe);
+    const minY = Math.max(0, Math.min(...vals) * 0.85);
+    const maxY = Math.max(...vals, importedPe5 || 0) * 1.12;
+    const sy = (v) => H - pad.bottom - ((v - minY) / (maxY - minY || 1)) * (H - pad.top - pad.bottom);
 
     const svg = svgEl('svg', {
       viewBox: `0 0 ${W} ${H}`,
       class: 'vc-svg-chart',
       role: 'img',
-      'aria-label': 'Point-in-time annual P/E history compared to average'
+      'aria-label': isQuarterly
+        ? 'Quarterly rolling 10-Q TTM P/E valuation bands with median and ±1 standard deviation channel'
+        : 'Point-in-time annual P/E history compared to average'
     });
 
-    const barSpace = (W - pad.left - pad.right) / pts.length;
-    pts.forEach((p, idx) => {
-      const bx = pad.left + idx * barSpace + barSpace * 0.2;
-      const bw = Math.max(18, barSpace * 0.6);
-      const by = sy(p.pe);
-      svg.append(
-        svgEl('rect', {
-          x: bx,
-          y: by,
-          width: bw,
-          height: Math.max(2, H - pad.bottom - by),
-          rx: 4,
-          fill: '#2c5282'
-        })
-      );
-      svg.append(
-        svgEl('text', { x: bx + bw / 2, y: by - 5, 'text-anchor': 'middle', class: 'vc-svg-tick' }, `${p.pe.toFixed(1)}x`)
-      );
-      svg.append(
-        svgEl('text', { x: bx + bw / 2, y: H - 10, 'text-anchor': 'middle', class: 'vc-svg-tick' }, `FY${p.fiscalYear}`)
-      );
-    });
-
-    if (peStats.averagePe > 0) {
-      const ay = sy(peStats.averagePe);
-      svg.append(svgEl('line', { x1: pad.left, y1: ay, x2: W - pad.right, y2: ay, stroke: '#C5A059', 'stroke-width': 2, 'stroke-dasharray': '4,3' }));
-      svg.append(svgEl('text', { x: W - pad.right + 4, y: ay + 4, class: 'vc-svg-tick' }, `Avg ${peStats.averagePe}x`));
-    }
-    if (currentPe > 0) {
-      const cy = sy(currentPe);
-      svg.append(svgEl('line', { x1: pad.left, y1: cy, x2: W - pad.right, y2: cy, stroke: '#12655d', 'stroke-width': 2 }));
-      svg.append(svgEl('text', { x: W - pad.right + 4, y: cy + 4, class: 'vc-svg-quad-label' }, `Now ${currentPe.toFixed(1)}x`));
+    // Horizontal gridlines & left axis ticks
+    for (let i = 0; i <= 3; i += 1) {
+      const v = minY + ((maxY - minY) * i) / 3;
+      const y = sy(v);
+      svg.append(svgEl('line', { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: 'vc-svg-grid' }));
+      svg.append(svgEl('text', { x: pad.left - 6, y: y + 3, 'text-anchor': 'end', class: 'vc-svg-tick' }, `${v.toFixed(0)}x`));
     }
 
-    container.append(
-      svg,
-      make('div', 'vc-chart-legend', `Recalculated (${peStats.note}). Distinct from imported 5Y avg P/E (${importedPe5 != null ? importedPe5 + 'x' : 'n/a'}).`)
-    );
+    if (isQuarterly) {
+      const sx = (i) => pad.left + (i / (pts.length - 1)) * (W - pad.left - pad.right);
+
+      // ±1σ shaded band
+      if (peStats.minus1SigmaPe > 0 && peStats.plus1SigmaPe > 0) {
+        const yTop = sy(peStats.plus1SigmaPe);
+        const yBot = sy(peStats.minus1SigmaPe);
+        svg.append(
+          svgEl('rect', {
+            x: pad.left,
+            y: yTop,
+            width: W - pad.left - pad.right,
+            height: Math.max(2, yBot - yTop),
+            fill: 'rgba(18, 101, 93, 0.11)'
+          })
+        );
+        svg.append(svgEl('line', { x1: pad.left, y1: yTop, x2: W - pad.right, y2: yTop, stroke: '#5a6e82', 'stroke-width': 1, 'stroke-dasharray': '3,3' }));
+        svg.append(svgEl('line', { x1: pad.left, y1: yBot, x2: W - pad.right, y2: yBot, stroke: '#5a6e82', 'stroke-width': 1, 'stroke-dasharray': '3,3' }));
+        svg.append(svgEl('text', { x: W - pad.right + 4, y: yTop + 3, class: 'vc-svg-tick' }, `+1σ ${peStats.plus1SigmaPe}x`));
+        svg.append(svgEl('text', { x: W - pad.right + 4, y: yBot + 3, class: 'vc-svg-tick' }, `-1σ ${peStats.minus1SigmaPe}x`));
+      }
+
+      // Median P/E reference line
+      if (peStats.medianPe > 0) {
+        const my = sy(peStats.medianPe);
+        svg.append(svgEl('line', { x1: pad.left, y1: my, x2: W - pad.right, y2: my, stroke: '#C5A059', 'stroke-width': 1.8, 'stroke-dasharray': '5,3' }));
+        svg.append(svgEl('text', { x: W - pad.right + 4, y: my + 3, class: 'vc-svg-tick' }, `Med ${peStats.medianPe}x`));
+      }
+
+      // Current P/E horizontal line
+      if (currentPe > 0) {
+        const cy = sy(currentPe);
+        svg.append(svgEl('line', { x1: pad.left, y1: cy, x2: W - pad.right, y2: cy, stroke: '#12655d', 'stroke-width': 2 }));
+        svg.append(svgEl('text', { x: W - pad.right + 4, y: cy + 3, class: 'vc-svg-quad-label' }, `Now ${currentPe.toFixed(1)}x`));
+      }
+
+      // Rolling TTM P/E polyline + markers
+      const linePts = pts.map((p, i) => `${sx(i).toFixed(1)},${sy(p.pe).toFixed(1)}`).join(' ');
+      svg.append(svgEl('polyline', { points: linePts, fill: 'none', stroke: '#2c5282', 'stroke-width': 2.2 }));
+      pts.forEach((p, i) => {
+        const dot = svgEl('circle', {
+          cx: sx(i),
+          cy: sy(p.pe),
+          r: 3.5,
+          fill: '#2c5282',
+          stroke: '#ffffff',
+          'stroke-width': 1.2
+        });
+        dot.append(svgEl('title', {}, `${p.label} (filed ${p.filedDate}): ${p.pe.toFixed(1)}x (Price ${p.price.toFixed(2)} / TTM EPS ${p.eps.toFixed(2)})`));
+        svg.append(dot);
+      });
+
+      // X-axis quarter ticks (up to 5 evenly spaced)
+      const step = Math.max(1, Math.floor((pts.length - 1) / 4));
+      for (let i = 0; i < pts.length; i += step) {
+        svg.append(
+          svgEl(
+            'text',
+            { x: sx(i), y: H - 10, 'text-anchor': i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle', class: 'vc-svg-tick' },
+            pts[i].label
+          )
+        );
+      }
+      if ((pts.length - 1) % step !== 0) {
+        const last = pts.length - 1;
+        svg.append(svgEl('text', { x: sx(last), y: H - 10, 'text-anchor': 'end', class: 'vc-svg-tick' }, pts[last].label));
+      }
+    } else {
+      // Annual 10-K filing-aligned bar chart fallback
+      const barSpace = (W - pad.left - pad.right) / pts.length;
+      pts.forEach((p, idx) => {
+        const bx = pad.left + idx * barSpace + barSpace * 0.2;
+        const bw = Math.max(18, barSpace * 0.6);
+        const by = sy(p.pe);
+        svg.append(
+          svgEl('rect', {
+            x: bx,
+            y: by,
+            width: bw,
+            height: Math.max(2, H - pad.bottom - by),
+            rx: 4,
+            fill: '#2c5282'
+          })
+        );
+        svg.append(
+          svgEl('text', { x: bx + bw / 2, y: by - 5, 'text-anchor': 'middle', class: 'vc-svg-tick' }, `${p.pe.toFixed(1)}x`)
+        );
+        svg.append(
+          svgEl('text', { x: bx + bw / 2, y: H - 10, 'text-anchor': 'middle', class: 'vc-svg-tick' }, p.label || `FY${p.fiscalYear}`)
+        );
+      });
+
+      if (peStats.averagePe > 0) {
+        const ay = sy(peStats.averagePe);
+        svg.append(svgEl('line', { x1: pad.left, y1: ay, x2: W - pad.right, y2: ay, stroke: '#C5A059', 'stroke-width': 2, 'stroke-dasharray': '4,3' }));
+        svg.append(svgEl('text', { x: W - pad.right + 4, y: ay + 4, class: 'vc-svg-tick' }, `Avg ${peStats.averagePe}x`));
+      }
+      if (currentPe > 0) {
+        const cy = sy(currentPe);
+        svg.append(svgEl('line', { x1: pad.left, y1: cy, x2: W - pad.right, y2: cy, stroke: '#12655d', 'stroke-width': 2 }));
+        svg.append(svgEl('text', { x: W - pad.right + 4, y: cy + 4, class: 'vc-svg-quad-label' }, `Now ${currentPe.toFixed(1)}x`));
+      }
+    }
+
+    const statsSummary = isQuarterly
+      ? `Median ${peStats.medianPe}x · Avg ${peStats.averagePe}x · ±1σ [${peStats.minus1SigmaPe}x – ${peStats.plus1SigmaPe}x] · ${peStats.note}. Distinct from imported 5Y avg P/E (${importedPe5 != null ? importedPe5 + 'x' : 'n/a'}).`
+      : `Recalculated (${peStats.note}). Distinct from imported 5Y avg P/E (${importedPe5 != null ? importedPe5 + 'x' : 'n/a'}).`;
+
+    container.append(svg, make('div', 'vc-chart-legend', statsSummary));
+
+    // Accessible point-in-time data table
+    const det = make('details', 'vc-chart-table-wrap');
+    det.append(make('summary', '', `View point-in-time P/E samples (${pts.length} ${isQuarterly ? 'quarters' : 'fiscal years'})`));
+    const wrap = make('div', 'vc-table-scroll');
+    const tbl = make('table', 'vc-mini-table');
+    tbl.innerHTML = '<thead><tr><th>Period</th><th>Filed Date</th><th>Close</th><th>EPS</th><th>P/E</th></tr></thead>';
+    const tb = document.createElement('tbody');
+    for (const p of pts.slice().reverse()) {
+      const tr = document.createElement('tr');
+      tr.append(
+        make('td', '', p.label || `FY${p.fiscalYear}`),
+        make('td', '', p.filedDate || '—'),
+        make('td', '', p.price != null ? p.price.toFixed(2) : '—'),
+        make('td', '', p.eps != null ? p.eps.toFixed(2) : '—'),
+        make('td', '', `${p.pe.toFixed(1)}x`)
+      );
+      tb.append(tr);
+    }
+    tbl.append(tb);
+    wrap.append(tbl);
+    det.append(wrap);
+    container.append(det);
   }
 
   // -------------------------------------------------------------------------
-  // 5. U.S. Electricity Thesis 2030 Trajectory Chart (TWh Generation ONLY)
+  // 5. Pairwise Return Correlation Matrix Heatmap (Compare View)
+  // -------------------------------------------------------------------------
+  function renderCorrelationHeatmap(container, corrData) {
+    container.replaceChildren();
+    if (!corrData || !Array.isArray(corrData.symbols) || corrData.symbols.length < 2) {
+      container.append(make('p', 'vc-muted', 'Select at least 2 symbols with daily price history to compute pairwise return correlations.'));
+      return;
+    }
+
+    const { symbols, matrix, highPairs, minOverlap } = corrData;
+    const hasAnyPair = matrix.some((row, i) => row.some((v, j) => i !== j && v !== null));
+    if (!hasAnyPair) {
+      container.append(
+        make(
+          'p',
+          'vc-muted',
+          `Need at least ${minOverlap || 30} overlapping daily closes across selected instruments. Click "Refresh Prices" to populate daily history.`
+        )
+      );
+      return;
+    }
+
+    const wrap = make('div', 'vc-table-scroll');
+    const tbl = make('table', 'vc-mini-table vc-corr-table');
+    tbl.setAttribute('aria-label', 'Pairwise daily return correlation matrix');
+    const thead = tbl.createTHead();
+    const hRow = thead.insertRow();
+    hRow.append(make('th', '', 'Pair (1Y Daily r)'));
+    for (const s of symbols) hRow.append(make('th', '', s));
+
+    const tb = tbl.createTBody();
+    for (let i = 0; i < symbols.length; i += 1) {
+      const tr = tb.insertRow();
+      tr.append(make('td', '', symbols[i]));
+      for (let j = 0; j < symbols.length; j += 1) {
+        const v = matrix[i][j];
+        const td = tr.insertCell();
+        if (i === j) {
+          td.textContent = '1.00';
+          td.className = 'vc-corr-diag';
+        } else if (v === null || v === undefined) {
+          td.textContent = '—';
+          td.title = `Fewer than ${minOverlap || 30} overlapping trading sessions`;
+        } else {
+          td.textContent = v.toFixed(2);
+          td.className = v >= 0.75 ? 'vc-corr-high' : v <= 0.25 ? 'vc-corr-low' : 'vc-corr-mid';
+          td.title = `${symbols[i]} vs ${symbols[j]}: r = ${v.toFixed(2)}`;
+        }
+      }
+    }
+    wrap.append(tbl);
+    container.append(wrap);
+
+    if (Array.isArray(highPairs) && highPairs.length) {
+      const pairsStr = highPairs
+        .slice(0, 5)
+        .map((p) => `${p.a} ↔ ${p.b} (${p.r.toFixed(2)})`)
+        .join(', ');
+      const warn = make(
+        'div',
+        'vc-callout-peak',
+        `High return correlation (r ≥ 0.75): ${pairsStr}. Owning highly correlated names can concentrate the same macro/factor bet.`
+      );
+      container.append(warn);
+    } else {
+      container.append(
+        make(
+          'div',
+          'vc-chart-legend',
+          'No pairs exceed r = 0.75 across overlapping trading sessions. Amber ≥ 0.75 (crowded overlap) · Teal ≤ 0.25 (diversifying).'
+        )
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. U.S. Electricity Thesis 2030 Trajectory Chart (TWh Generation ONLY)
   // -------------------------------------------------------------------------
   function renderThesisChart(container, annualSeries, trajectory) {
     container.replaceChildren();
@@ -561,6 +852,7 @@
     renderValuationScatter,
     renderPriceChart,
     renderValuationBandsChart,
+    renderCorrelationHeatmap,
     renderThesisChart
   };
 });

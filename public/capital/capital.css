@@ -941,6 +941,111 @@ dialog::backdrop {
   margin-top: 12px;
 }
 
+/* Correlation Heatmap, Peak-Cycle Callouts, Forensics Flags & SEC Filings Feed */
+.vc-corr-table th,
+.vc-corr-table td {
+  text-align: center;
+  min-width: 58px;
+}
+.vc-corr-table th:first-child,
+.vc-corr-table td:first-child {
+  text-align: left;
+  font-weight: 700;
+}
+.vc-corr-diag {
+  background: var(--vc-surface-alt);
+  color: var(--vc-muted);
+  font-weight: 600;
+}
+.vc-corr-high {
+  background: var(--vc-warn-bg);
+  color: var(--vc-warn);
+  font-weight: 700;
+}
+.vc-corr-low {
+  background: var(--vc-good-bg);
+  color: var(--vc-good);
+  font-weight: 600;
+}
+.vc-corr-mid {
+  background: var(--vc-surface);
+  color: var(--vc-ink);
+}
+
+.vc-callout-peak,
+.vc-callout-trough,
+.vc-callout-neutral {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  border: 1px solid var(--vc-border);
+}
+.vc-callout-peak {
+  background: var(--vc-warn-bg);
+  color: var(--vc-warn);
+  border-color: rgba(166, 84, 22, 0.25);
+}
+.vc-callout-trough {
+  background: var(--vc-good-bg);
+  color: var(--vc-good);
+  border-color: rgba(13, 110, 88, 0.25);
+}
+.vc-callout-neutral {
+  background: var(--vc-surface);
+  color: var(--vc-muted);
+}
+
+.vc-forensics-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+
+.vc-toggle-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--vc-muted);
+  cursor: pointer;
+}
+
+.vc-filing-feed {
+  margin-top: 10px;
+}
+.vc-filing-feed:empty {
+  display: none;
+}
+.vc-filing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.vc-filing-item {
+  background: var(--vc-surface);
+  border: 1px solid var(--vc-border);
+  border-radius: 7px;
+  padding: 7px 10px;
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.vc-filing-item a {
+  color: var(--vc-accent);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.vc-filing-item a:hover {
+  text-decoration: underline;
+}
+
 /* Responsive Breakpoints */
 @media (min-width: 721px) {
   #mobileModeToggle {

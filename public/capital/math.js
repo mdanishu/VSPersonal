@@ -109,14 +109,19 @@
   }
 
   /**
-   * Computes historical 5Y average & median P/E from point-in-time annual earnings
-   * and matching year-end / post-filing closes, disclosing coverage and loss periods.
+   * Computes point-in-time historical P/E stats (average, median, ±1σ) from
+   * quarterly rolling 10-Q TTM EPS (preferred when >=4 overlapping quarters exist)
+   * or annual 10-K filing-aligned EPS, strictly using closes on or after filing date
+   * (zero look-ahead bias) and disclosing coverage & excluded loss periods.
    */
-  function computeHistoricalPeStats(annualHistory, ohlcvBars) {
-    if (!Array.isArray(annualHistory) || !annualHistory.length || !Array.isArray(ohlcvBars) || !ohlcvBars.length) {
+  function computeHistoricalPeStats(annualHistory, ohlcvBars, quarterlyTtmHistory) {
+    if (!Array.isArray(ohlcvBars) || !ohlcvBars.length) {
       return {
         averagePe: null,
         medianPe: null,
+        stdDevPe: null,
+        minus1SigmaPe: null,
+        plus1SigmaPe: null,
         sampleCount: 0,
         lossPeriods: 0,
         frequency: 'annual-filing-aligned',
@@ -130,44 +135,89 @@
       .slice()
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
 
-    const points = [];
-    let lossPeriods = 0;
-
-    for (const fy of annualHistory) {
-      if (!fy || !isFiniteNum(fy.epsDiluted)) continue;
-      if (fy.epsDiluted <= EPSILON) {
-        lossPeriods += 1;
-        continue;
-      }
-      // Point-in-time: match first close on or after filing date (no look-ahead bias!)
-      const refDate = fy.filed || fy.periodEnd;
-      if (!refDate) continue;
-      const matchedBar = sortedBars.find((b) => b[0] >= refDate);
-      if (!matchedBar) continue;
-      const pe = matchedBar[4] / fy.epsDiluted;
-      if (pe > 0 && pe < 500) {
-        points.push({
-          fiscalYear: fy.fiscalYear,
-          filedDate: refDate,
-          priceDate: matchedBar[0],
-          price: matchedBar[4],
-          eps: fy.epsDiluted,
-          pe: round(pe, 2)
-        });
-      }
+    if (!sortedBars.length) {
+      return {
+        averagePe: null,
+        medianPe: null,
+        stdDevPe: null,
+        minus1SigmaPe: null,
+        plus1SigmaPe: null,
+        sampleCount: 0,
+        lossPeriods: 0,
+        frequency: 'annual-filing-aligned',
+        points: [],
+        note: 'No valid positive daily closes available.'
+      };
     }
+
+    function collectPoints(items, getEps, getLabel, getPeriodEnd) {
+      const pts = [];
+      let losses = 0;
+      for (const item of items || []) {
+        const eps = getEps(item);
+        if (!isFiniteNum(eps)) continue;
+        if (eps <= EPSILON) {
+          losses += 1;
+          continue;
+        }
+        const refDate = item.filed || getPeriodEnd(item);
+        if (!refDate) continue;
+        const matchedBar = sortedBars.find((b) => b[0] >= refDate);
+        if (!matchedBar) continue;
+        const pe = matchedBar[4] / eps;
+        if (pe > 0 && pe < 500) {
+          pts.push({
+            label: getLabel(item),
+            fiscalYear: item.fiscalYear || Number(String(getPeriodEnd(item) || refDate).slice(0, 4)),
+            periodEnd: getPeriodEnd(item) || refDate,
+            filedDate: refDate,
+            priceDate: matchedBar[0],
+            price: matchedBar[4],
+            eps: round(eps, 3),
+            pe: round(pe, 2)
+          });
+        }
+      }
+      return { pts, losses };
+    }
+
+    const qRes = collectPoints(
+      Array.isArray(quarterlyTtmHistory) ? quarterlyTtmHistory : [],
+      (q) => q && q.ttmEps,
+      (q) => String(q.periodEnd || q.filed || '').slice(0, 7),
+      (q) => q && q.periodEnd
+    );
+
+    const useQuarterly = qRes.pts.length >= 4;
+    const chosen = useQuarterly
+      ? { ...qRes, frequency: 'quarterly-rolling-ttm' }
+      : {
+          ...collectPoints(
+            Array.isArray(annualHistory) ? annualHistory : [],
+            (fy) => fy && fy.epsDiluted,
+            (fy) => `FY${fy.fiscalYear}`,
+            (fy) => fy && fy.periodEnd
+          ),
+          frequency: 'annual-filing-aligned'
+        };
+
+    const points = chosen.pts;
+    const lossPeriods = chosen.losses;
 
     if (!points.length) {
       return {
         averagePe: null,
         medianPe: null,
+        stdDevPe: null,
+        minus1SigmaPe: null,
+        plus1SigmaPe: null,
         sampleCount: 0,
         lossPeriods,
-        frequency: 'annual-filing-aligned',
+        frequency: chosen.frequency,
         points: [],
         note: lossPeriods > 0
           ? `Excluded ${lossPeriods} loss period(s); no positive point-in-time P/E samples.`
-          : 'Price history does not overlap SEC filing dates.'
+          : 'Price history does not overlap SEC filing dates (click Refresh Quote 5Y).'
       };
     }
 
@@ -175,15 +225,23 @@
     const avg = pes.reduce((s, v) => s + v, 0) / pes.length;
     const mid = Math.floor(pes.length / 2);
     const med = pes.length % 2 === 1 ? pes[mid] : (pes[mid - 1] + pes[mid]) / 2;
+    const variance = pes.reduce((s, v) => s + Math.pow(v - avg, 2), 0) / pes.length;
+    const stdDev = Math.sqrt(variance);
 
     return {
       averagePe: round(avg, 2),
       medianPe: round(med, 2),
+      stdDevPe: round(stdDev, 2),
+      minus1SigmaPe: round(Math.max(1, med - stdDev), 2),
+      plus1SigmaPe: round(med + stdDev, 2),
+      minPe: round(pes[0], 2),
+      maxPe: round(pes[pes.length - 1], 2),
       sampleCount: points.length,
       lossPeriods,
-      frequency: 'annual-filing-aligned',
+      frequency: chosen.frequency,
       points,
-      note: `${points.length} positive annual filing-aligned sample(s)` +
+      note:
+        `${points.length} positive ${useQuarterly ? 'quarterly rolling 10-Q TTM' : 'annual 10-K filing-aligned'} sample(s)` +
         (lossPeriods > 0 ? `, ${lossPeriods} loss period(s) excluded` : '')
     };
   }
@@ -1379,8 +1437,349 @@
     return raw.map((w) => round((w / sum) * 100, 1));
   }
 
+  // -------------------------------------------------------------------------
+  // 9. Peak-Cycle Normalized-Margin P/E Check (#1) & SEC Forensics Quality (#2)
+  // -------------------------------------------------------------------------
+
+  function computePeakCycleCheck(row) {
+    if (!row || !row.sec || !row.sec.available) {
+      return { available: false, status: 'unavailable', summary: 'Fetch SEC EDGAR facts to run 5-year normalized-margin cycle check.' };
+    }
+    const ttm = row.sec.ttm || {};
+    const f = row.sec.forensics || {};
+    const rev = ttm.revenue;
+    const curMargin = ttm.netMarginPct;
+    const avgMargin = f.avgNetMargin5yPct;
+    const mcap = isPos(row.marketCap)
+      ? row.marketCap
+      : isPos(row.price) && isPos(row.sec.balanceSheet?.dilutedShares)
+        ? row.price * row.sec.balanceSheet.dilutedShares
+        : null;
+
+    if (!isPos(rev) || !isFiniteNum(curMargin) || !isFiniteNum(avgMargin) || avgMargin <= 0.5 || !isPos(mcap)) {
+      return {
+        available: false,
+        status: 'unavailable',
+        summary: 'Insufficient positive 5-year net margin history or market cap for normalized-margin P/E.'
+      };
+    }
+
+    const normalizedNetIncome = rev * (avgMargin / 100);
+    const normalizedPe = round(mcap / normalizedNetIncome, 1);
+    const headlinePe = isPos(row.pe)
+      ? row.pe
+      : isPos(ttm.netIncome)
+        ? round(mcap / ttm.netIncome, 1)
+        : null;
+    const marginSpreadPts = round(curMargin - avgMargin, 1);
+
+    let status = 'mid-cycle';
+    let label = 'Mid-Cycle Margin';
+    let summary = `TTM net margin (${curMargin.toFixed(1)}%) is close to 5Y average (${avgMargin.toFixed(1)}%); normalized P/E is ${normalizedPe}x.`;
+
+    if (marginSpreadPts >= 4.5 && headlinePe !== null && normalizedPe > headlinePe * 1.2) {
+      status = 'peak-caution';
+      label = 'Peak-Cycle Caution';
+      summary = `TTM net margin (${curMargin.toFixed(1)}%) sits +${marginSpreadPts}pp above 5Y avg (${avgMargin.toFixed(1)}%). At 5Y average margins, normalized P/E rises from ${headlinePe.toFixed(1)}x to ${normalizedPe}x.`;
+    } else if (marginSpreadPts <= -4.5 && headlinePe !== null && headlinePe > normalizedPe * 1.2) {
+      status = 'trough-opportunity';
+      label = 'Below-Cycle Margin';
+      summary = `TTM net margin (${curMargin.toFixed(1)}%) is ${marginSpreadPts}pp below 5Y avg (${avgMargin.toFixed(1)}%). At 5Y average margins, normalized P/E compresses from ${headlinePe.toFixed(1)}x to ${normalizedPe}x.`;
+    }
+
+    return {
+      available: true,
+      status,
+      label,
+      currentNetMarginPct: curMargin,
+      avgNetMargin5yPct: avgMargin,
+      marginSpreadPts,
+      headlinePe,
+      normalizedPe,
+      summary
+    };
+  }
+
+  function computeForensicsQuality(row) {
+    if (!row || !row.sec || !row.sec.available) {
+      return { available: false, flags: [], summary: 'Fetch SEC EDGAR facts to inspect earnings quality, SBC drag, and dilution.' };
+    }
+    const ttm = row.sec.ttm || {};
+    const bs = row.sec.balanceSheet || {};
+    const f = row.sec.forensics || {};
+    const mcap = isPos(row.marketCap)
+      ? row.marketCap
+      : isPos(row.price) && isPos(bs.dilutedShares)
+        ? row.price * bs.dilutedShares
+        : null;
+
+    const trueFcfYieldPct =
+      isFiniteNum(f.trueFcfExSbc) && isPos(mcap)
+        ? round((f.trueFcfExSbc / mcap) * 100, 2)
+        : null;
+    const netDebt =
+      isFiniteNum(bs.totalDebt) && isFiniteNum(bs.cashAndEquivalents)
+        ? bs.totalDebt - bs.cashAndEquivalents
+        : null;
+
+    const flags = [];
+    if (isFiniteNum(f.fcfConversionPct)) {
+      if (f.fcfConversionPct >= 95) {
+        flags.push({ severity: 'good', label: `Strong Cash Conversion (${f.fcfConversionPct}% FCF/NI)` });
+      } else if (f.fcfConversionPct < 70) {
+        flags.push({ severity: 'warn', label: `Low Cash Conversion (${f.fcfConversionPct}% FCF/NI — accruals check)` });
+      }
+    }
+    if (isFiniteNum(f.sbcPctFcf)) {
+      if (f.sbcPctFcf > 35) {
+        flags.push({ severity: 'bad', label: `Heavy SBC Drag (${f.sbcPctFcf}% of FCF)` });
+      } else if (f.sbcPctFcf > 20) {
+        flags.push({ severity: 'warn', label: `Moderate SBC Drag (${f.sbcPctFcf}% of FCF)` });
+      } else {
+        flags.push({ severity: 'good', label: `Low SBC Drag (${f.sbcPctFcf}% of FCF)` });
+      }
+    } else if (isFiniteNum(f.sbcPctRevenue) && f.sbcPctRevenue > 8) {
+      flags.push({ severity: 'warn', label: `Elevated SBC (${f.sbcPctRevenue}% of Revenue)` });
+    }
+    if (isFiniteNum(f.shareCountCagrPct)) {
+      if (f.shareCountCagrPct >= 2.5) {
+        flags.push({ severity: 'bad', label: `Share Dilution (+${f.shareCountCagrPct}%/yr over ${f.shareCountSpanYears || 3}Y)` });
+      } else if (f.shareCountCagrPct <= -1.0) {
+        flags.push({ severity: 'good', label: `Net Buybacks (${f.shareCountCagrPct}%/yr shares)` });
+      }
+    }
+    if (isFiniteNum(bs.interestCoverage)) {
+      if (bs.interestCoverage < 3) {
+        flags.push({ severity: 'bad', label: `Tight Interest Coverage (${bs.interestCoverage}x)` });
+      } else if (bs.interestCoverage >= 10) {
+        flags.push({ severity: 'good', label: `Fortress Interest Coverage (${bs.interestCoverage}x)` });
+      }
+    }
+    if (netDebt !== null && netDebt < 0) {
+      flags.push({ severity: 'good', label: 'Net Cash Balance Sheet' });
+    }
+
+    return {
+      available: true,
+      fcfConversionPct: f.fcfConversionPct ?? null,
+      sbcTtm: ttm.sbc ?? null,
+      sbcPctRevenue: f.sbcPctRevenue ?? null,
+      sbcPctFcf: f.sbcPctFcf ?? null,
+      trueFcfExSbc: f.trueFcfExSbc ?? null,
+      trueFcfYieldPct,
+      shareCountChangePct: f.shareCountChangePct ?? null,
+      shareCountCagrPct: f.shareCountCagrPct ?? null,
+      shareCountSpanYears: f.shareCountSpanYears ?? null,
+      grossMarginPct: ttm.grossMarginPct ?? null,
+      operatingMarginPct: ttm.operatingMarginPct ?? null,
+      netMarginPct: ttm.netMarginPct ?? null,
+      avgGrossMargin5yPct: f.avgGrossMargin5yPct ?? null,
+      avgOpMargin5yPct: f.avgOpMargin5yPct ?? null,
+      avgNetMargin5yPct: f.avgNetMargin5yPct ?? null,
+      interestCoverage: bs.interestCoverage ?? null,
+      netDebt,
+      flags
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 10. Relative Strength, Beta, Volatility & Pairwise Correlation Matrix (#3)
+  // -------------------------------------------------------------------------
+
+  function pickSectorBenchmark(themeOrSector) {
+    const t = String(themeOrSector || '').toLowerCase();
+    if (/utilit|power|nuclear|ipp|energy|generation/.test(t)) return 'XLU';
+    if (/semi|chip|ai|compute|software|cloud|data/.test(t)) return 'SMH';
+    if (/industri|grid|equip|infra|electr|manufactur|cooling|transformer|transmission/.test(t)) return 'XLI';
+    return 'SPY';
+  }
+
+  function computeRelativeStrengthAndRisk(ohlcv, benchOhlcv, benchSymbol) {
+    if (!Array.isArray(ohlcv) || ohlcv.length < 15 || !Array.isArray(benchOhlcv) || benchOhlcv.length < 15) {
+      return {
+        available: false,
+        benchmark: benchSymbol || 'SPY',
+        overlapDays: 0,
+        note: 'Load daily history for both stock and benchmark to compute alpha, beta, and correlation.'
+      };
+    }
+
+    const benchMap = new Map();
+    for (const b of benchOhlcv) {
+      if (Array.isArray(b) && b.length >= 5 && isPos(b[4])) {
+        benchMap.set(String(b[0]), b[4]);
+      }
+    }
+
+    const aligned = [];
+    for (const s of ohlcv) {
+      if (!Array.isArray(s) || s.length < 5 || !isPos(s[4])) continue;
+      const dt = String(s[0]);
+      const bc = benchMap.get(dt);
+      if (isPos(bc)) aligned.push({ date: dt, sc: s[4], bc });
+    }
+    aligned.sort((a, b) => a.date.localeCompare(b.date));
+
+    if (aligned.length < 22) {
+      return {
+        available: false,
+        benchmark: benchSymbol || 'SPY',
+        overlapDays: aligned.length,
+        note: `Only ${aligned.length} overlapping trading days (need ≥22).`
+      };
+    }
+
+    const lastIdx = aligned.length - 1;
+    const calcHorizon = (days) => {
+      const i = lastIdx - days;
+      if (i < 0) return null;
+      const sRet = (aligned[lastIdx].sc / aligned[i].sc - 1) * 100;
+      const bRet = (aligned[lastIdx].bc / aligned[i].bc - 1) * 100;
+      return {
+        stockRetPct: round(sRet, 1),
+        benchRetPct: round(bRet, 1),
+        alphaPct: round(sRet - bRet, 1)
+      };
+    };
+
+    // Daily simple returns on overlapping trading sessions (up to last 252 days)
+    const slice = aligned.slice(-253);
+    const sRets = [];
+    const bRets = [];
+    for (let i = 1; i < slice.length; i += 1) {
+      sRets.push(slice[i].sc / slice[i - 1].sc - 1);
+      bRets.push(slice[i].bc / slice[i - 1].bc - 1);
+    }
+
+    const n = sRets.length;
+    const meanS = sRets.reduce((a, v) => a + v, 0) / n;
+    const meanB = bRets.reduce((a, v) => a + v, 0) / n;
+    let varS = 0;
+    let varB = 0;
+    let cov = 0;
+    for (let i = 0; i < n; i += 1) {
+      const ds = sRets[i] - meanS;
+      const db = bRets[i] - meanB;
+      varS += ds * ds;
+      varB += db * db;
+      cov += ds * db;
+    }
+    varS /= Math.max(1, n - 1);
+    varB /= Math.max(1, n - 1);
+    cov /= Math.max(1, n - 1);
+
+    const volatilityPct = round(Math.sqrt(varS * 252) * 100, 1);
+    const beta = varB > 1e-10 ? round(cov / varB, 2) : null;
+    const denom = Math.sqrt(varS * varB);
+    const correlation = denom > 1e-10 ? round(cov / denom, 2) : null;
+
+    const horizons = {
+      m1: calcHorizon(21),
+      m3: calcHorizon(63),
+      m6: calcHorizon(126),
+      y1: calcHorizon(252)
+    };
+
+    const ref = horizons.m3 || horizons.m1;
+    let diagnostic = 'Tracking benchmark closely.';
+    let tone = 'neutral';
+    if (ref) {
+      if (ref.alphaPct <= -8 && ref.stockRetPct < 0) {
+        diagnostic = `Company-specific weakness: lagged ${benchSymbol || 'SPY'} by ${Math.abs(ref.alphaPct).toFixed(1)}% over recent window.`;
+        tone = 'warn';
+      } else if (ref.stockRetPct < -5 && ref.benchRetPct < -4 && Math.abs(ref.alphaPct) < 6) {
+        diagnostic = `Broad market/sector pullback: fell alongside ${benchSymbol || 'SPY'} (${ref.benchRetPct}%), not isolated deterioration.`;
+        tone = 'neutral';
+      } else if (ref.alphaPct >= 8) {
+        diagnostic = `Relative strength leader: outperformed ${benchSymbol || 'SPY'} by +${ref.alphaPct.toFixed(1)}%.`;
+        tone = 'good';
+      }
+    }
+
+    return {
+      available: true,
+      benchmark: benchSymbol || 'SPY',
+      overlapDays: aligned.length,
+      volatilityPct,
+      beta,
+      correlation,
+      horizons,
+      diagnostic,
+      tone
+    };
+  }
+
+  function computeCorrelationMatrix(seriesList, minOverlap = 30) {
+    if (!Array.isArray(seriesList) || seriesList.length < 2) {
+      return { symbols: [], matrix: [], highPairs: [], minOverlap };
+    }
+    const items = seriesList.slice(0, 10).map((item) => {
+      const map = new Map();
+      const sorted = (Array.isArray(item.ohlcv) ? item.ohlcv : [])
+        .filter((b) => Array.isArray(b) && b.length >= 5 && isPos(b[4]))
+        .slice()
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+        .slice(-253);
+      for (let i = 1; i < sorted.length; i += 1) {
+        map.set(String(sorted[i][0]), sorted[i][4] / sorted[i - 1][4] - 1);
+      }
+      return { symbol: item.symbol, retMap: map };
+    });
+
+    const n = items.length;
+    const matrix = Array.from({ length: n }, () => new Array(n).fill(null));
+    const highPairs = [];
+
+    for (let i = 0; i < n; i += 1) {
+      matrix[i][i] = 1;
+      for (let j = i + 1; j < n; j += 1) {
+        const xs = [];
+        const ys = [];
+        for (const [dt, r1] of items[i].retMap.entries()) {
+          const r2 = items[j].retMap.get(dt);
+          if (r2 !== undefined) {
+            xs.push(r1);
+            ys.push(r2);
+          }
+        }
+        if (xs.length < minOverlap) {
+          matrix[i][j] = null;
+          matrix[j][i] = null;
+          continue;
+        }
+        const mX = xs.reduce((a, v) => a + v, 0) / xs.length;
+        const mY = ys.reduce((a, v) => a + v, 0) / ys.length;
+        let num = 0;
+        let dX = 0;
+        let dY = 0;
+        for (let k = 0; k < xs.length; k += 1) {
+          const a = xs[k] - mX;
+          const b = ys[k] - mY;
+          num += a * b;
+          dX += a * a;
+          dY += b * b;
+        }
+        const denom = Math.sqrt(dX * dY);
+        const corr = denom > 1e-10 ? round(num / denom, 2) : null;
+        matrix[i][j] = corr;
+        matrix[j][i] = corr;
+        if (corr !== null && corr >= 0.75) {
+          highPairs.push({ a: items[i].symbol, b: items[j].symbol, r: corr, overlap: xs.length });
+        }
+      }
+    }
+
+    highPairs.sort((a, b) => b.r - a.r);
+    return {
+      symbols: items.map((x) => x.symbol),
+      matrix,
+      highPairs,
+      minOverlap
+    };
+  }
+
   return {
-    version: 2,
+    version: 3,
     DEFAULT_SCORE_WEIGHTS,
     signedDrawdown,
     signedDrawdownPct,
@@ -1393,6 +1792,11 @@
     computePriceToFcf,
     computeRange52wPositionPct,
     computeHistoricalPeStats,
+    computePeakCycleCheck,
+    computeForensicsQuality,
+    pickSectorBenchmark,
+    computeRelativeStrengthAndRisk,
+    computeCorrelationMatrix,
     sma,
     emaSeries,
     wilderRsi,
