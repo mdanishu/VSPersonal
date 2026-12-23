@@ -547,6 +547,19 @@
         box.append(head, grid);
         filingsBox.append(box);
       }
+      const sumToggle = $('morningDetailsSummary');
+      if (sumToggle) {
+        const parts = [];
+        if (movers.length) {
+          const top = movers[0];
+          parts.push(`Top move: ${top.symbol} ${top.dayMove > 0 ? '+' : ''}${top.dayMove.toFixed(1)}%`);
+        }
+        if (inZoneCount > 0) parts.push(`${inZoneCount} in buy zone`);
+        if (feed.length > 0) parts.push(`${feed.length} SEC filings`);
+        sumToggle.textContent = parts.length
+          ? `Daily Highlights · ${parts.join(' · ')}`
+          : 'Daily Highlights: Biggest Moves, Zones & SEC Filings';
+      }
     }
   }
 
@@ -564,11 +577,11 @@
     $('moveRightBtn').disabled = state.activeListIndex >= state.lists.length - 1;
     $('undoBtn').disabled = undoStack.length === 0;
 
-    // View tabs
+    // View tabs (clean single-row horizontal strip)
     const vBox = $('viewTabs');
     vBox.replaceChildren();
     for (const vName of Object.keys(VIEWS)) {
-      const b = el('button', 'vc-btn vc-btn-sm' + (activeView === vName ? ' active' : ''), vName);
+      const b = el('button', 'vc-view-tab' + (activeView === vName ? ' active' : ''), vName);
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(activeView === vName));
@@ -583,7 +596,7 @@
       vBox.append(b);
     }
 
-    // Quick screens
+    // Quick screens (clean single-row horizontal chip strip)
     const sBox = $('screenBar');
     sBox.replaceChildren();
     for (const sName of Object.keys(SCREENS)) {
@@ -598,13 +611,23 @@
       sBox.append(b);
     }
 
-    // Tag filter
+    // Tag filter (auto-hide when no tags exist to reduce mobile clutter)
     const tags = Array.from(new Set(allRows.flatMap((r) => r.tags || []))).sort();
     const tf = $('tagFilter');
     const prevTag = activeTag;
     tf.replaceChildren(new Option('All tags', ''), ...tags.map((t) => new Option('#' + t, t)));
     tf.value = tags.includes(prevTag) ? prevTag : '';
     activeTag = tf.value;
+    tf.classList.toggle('is-hidden', tags.length === 0);
+
+    // Sync mobile sort dropdown
+    const ms = $('mobileSortSelect');
+    if (ms) {
+      const val = `${sortCol}:${sortDir}`;
+      if (Array.from(ms.options).some((o) => o.value === val)) {
+        ms.value = val;
+      }
+    }
 
     // Saved views bar
     const svBar = $('savedViewsBar');
@@ -704,40 +727,66 @@
 
     const cols = (state.customColumns && state.customColumns[activeView]) || VIEWS[activeView] || VIEWS.Overview;
 
-    // 1. Mobile Cards View (displayed automatically on <=720px when enabled)
+    // 1. Mobile Cards View (tap-anywhere institutional triage cards on <=720px)
     const mWrap = el('div', 'vc-mobile-cards' + (state.settings.compactMobileCards ? ' is-enabled' : ''));
     for (const r of sorted) {
       const card = el('article', 'vc-mcard');
-      const head = el('div', 'vc-between');
-      const left = el('div');
-      const symBtn = el('button', 'vc-sym-btn', (r.pinned ? '★ ' : '') + r.symbol);
-      symBtn.type = 'button';
-      symBtn.onclick = () => openCompanyDetail(r.symbol);
-      left.append(symBtn, el('span', 'vc-sym-sub', r.name));
-      const right = el('div', 'vc-row');
-      right.append(
-        el('strong', '', `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}`),
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('aria-label', `Open ${r.symbol} (${r.name}) research detail`);
+      card.onclick = () => openCompanyDetail(r.symbol);
+      card.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openCompanyDetail(r.symbol);
+        }
+      };
+
+      const top = el('div', 'vc-mcard-top');
+      const idCol = el('div', 'vc-mcard-id');
+      const symRow = el('div', 'vc-mcard-sym-row');
+      symRow.append(el('span', 'vc-mcard-sym', (r.pinned ? '★ ' : '') + r.symbol));
+      if (typeof r.rank === 'number') {
+        symRow.append(el('span', 'vc-badge', `#${Math.round(r.rank)}`));
+      }
+      if (SCREENS['In Initial Zone'](r)) {
+        symRow.append(el('span', 'vc-badge vc-badge-good', 'In Zone'));
+      } else if (r.moveInfo && r.moveInfo.estimateSignal === 'deteriorating') {
+        symRow.append(el('span', 'vc-badge vc-badge-warn', 'Est Watch'));
+      }
+      idCol.append(symRow, el('span', 'vc-mcard-name', r.name + (r.theme ? ` · ${r.theme}` : '')));
+
+      const priceCol = el('div', 'vc-mcard-price-col');
+      priceCol.append(
+        el('span', 'vc-mcard-price', `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}`),
         r.dayMove != null
           ? el('span', 'vc-badge ' + (r.dayMove >= 0 ? 'vc-badge-good' : 'vc-badge-bad'), `${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}%`)
-          : el('span', '', '')
+          : el('span', 'vc-muted', r.date || '')
       );
-      head.append(left, right);
+      top.append(idCol, priceCol);
 
-      const grid = el('div', 'vc-mcard-grid');
-      const stats = [
-        ['Off ATH', formatCell(r.off, 'signedPct', r)],
-        ['P/E Disc', formatCell(r.discount, 'signedPct', r)],
-        ['Fwd P/E', formatCell(r.forward, 'x', r)],
-        ['RSI-14', formatCell(r.rsi, 'num1', r)],
-        ['Score', formatCell(r.videnScore, 'score', r)],
-        ['Zone', r.initial ? r.initial.split('(')[0].trim() : r.liveZone]
+      const metrics = el('div', 'vc-mcard-metrics');
+      const statDefs = [
+        ['Off ATH', formatCell(r.off, 'signedPct', r), cellTone('off', r.off)],
+        ['P/E Disc', formatCell(r.discount, 'signedPct', r), cellTone('discount', r.discount)],
+        ['Fwd P/E', formatCell(r.forward, 'x', r), ''],
+        ['Score', formatCell(r.videnScore, 'score', r), cellTone('videnScore', r.videnScore)]
       ];
-      for (const [lbl, val] of stats) {
+      for (const [lbl, val, tone] of statDefs) {
         const s = el('div', 'vc-mcard-stat');
-        s.append(el('small', '', lbl), el('strong', '', val));
-        grid.append(s);
+        s.append(el('small', '', lbl), el('strong', tone || '', val));
+        metrics.append(s);
       }
-      card.append(head, grid);
+
+      const foot = el('div', 'vc-mcard-foot');
+      const zoneLabel = r.initial && r.initial !== 'n/a' ? `Zone: ${r.initial.split('(')[0].trim()}` : r.liveZone !== '—' ? `Ref: ${r.liveZone}` : 'No buy zone';
+      const rsiPart = typeof r.rsi === 'number' ? `RSI ${r.rsi.toFixed(0)} · ` : '';
+      foot.append(
+        el('span', 'vc-mcard-zone', zoneLabel),
+        el('span', 'vc-mcard-chevron', `${rsiPart}Details ›`)
+      );
+
+      card.append(top, metrics, foot);
       mWrap.append(card);
     }
 
@@ -1221,12 +1270,14 @@
     const r = buildRow(sym);
     const q = r.research || {};
 
-    // Sticky Header
+    // Compact Sticky Header (Pinned top-right Close + single-row action strip)
     const head = el('div', 'vc-detail-head');
+    const topRow = el('div', 'vc-detail-top-row');
     const hLeft = el('div');
+    hLeft.style.minWidth = '0';
     const eyebrowText = [
       r.symbol,
-      r.historicalAlias ? `Historical alias: ${r.historicalAlias} (not spliced)` : null,
+      r.historicalAlias ? `Alias: ${r.historicalAlias}` : null,
       r.theme || 'Equity Research'
     ]
       .filter(Boolean)
@@ -1239,11 +1290,20 @@
         '',
         `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}` +
           (r.dayMove != null ? ` (${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(2)}% 1D)` : '') +
-          ` · Close: ${r.date || 'n/a'} · Source: ${r.priceSource || 'Import'}`
+          ` · ${r.date || 'n/a'}`
       )
     );
 
-    const hActions = el('div', 'vc-row');
+    const bClose = el('button', 'vc-header-btn vc-detail-close-btn', '✕');
+    bClose.type = 'button';
+    bClose.setAttribute('aria-label', 'Close company detail');
+    bClose.onclick = () => {
+      activeDetailSymbol = null;
+      dlg.close();
+    };
+    topRow.append(hLeft, bClose);
+
+    const hActions = el('div', 'vc-hstrip vc-detail-actions-strip');
     const bPin = el('button', 'vc-header-btn', r.pinned ? '★ Pinned' : '☆ Pin');
     bPin.type = 'button';
     bPin.onclick = () => {
@@ -1255,11 +1315,11 @@
       openCompanyDetail(sym);
     };
 
-    const bEdit = el('button', 'vc-header-btn', 'Edit Target / Notes / Tags');
+    const bEdit = el('button', 'vc-header-btn', 'Edit Target / Notes');
     bEdit.type = 'button';
     bEdit.onclick = () => openEditRecordModal(sym);
 
-    const bQuote = el('button', 'vc-header-btn', 'Refresh Quote (5Y)');
+    const bQuote = el('button', 'vc-header-btn', 'Refresh 5Y');
     bQuote.type = 'button';
     bQuote.onclick = async () => {
       if (state.settings.offlineMode) return setStatus('Offline Mode is active.');
@@ -1269,7 +1329,7 @@
       openCompanyDetail(sym);
     };
 
-    const bSec = el('button', 'vc-header-btn', 'Fetch SEC EDGAR');
+    const bSec = el('button', 'vc-header-btn', 'Fetch SEC');
     bSec.type = 'button';
     bSec.onclick = async () => {
       if (state.settings.offlineMode) return setStatus('Offline Mode is active.');
@@ -1279,20 +1339,23 @@
       openCompanyDetail(sym);
     };
 
-    const bClose = el('button', 'vc-header-btn', 'Close ✕');
-    bClose.type = 'button';
-    bClose.onclick = () => {
-      activeDetailSymbol = null;
-      dlg.close();
-    };
-
-    hActions.append(bPin, bEdit, bQuote, bSec, bClose);
-    head.append(hLeft, hActions);
+    hActions.append(bPin, bEdit, bQuote, bSec);
+    head.append(topRow, hActions);
 
     const content = el('div', 'vc-detail-body');
+    const jumpBar = el('div', 'vc-hstrip vc-jump-bar');
+    jumpBar.setAttribute('aria-label', 'Jump to section');
+    const addJump = (label, node) => {
+      const chip = el('button', 'vc-jump-chip', label);
+      chip.type = 'button';
+      chip.onclick = () => node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      jumpBar.append(chip);
+    };
+    content.append(jumpBar);
 
     // 1. Price vs Earnings, Provenance Strip & Deterministic Summary
     const summaryCard = el('div', 'vc-detail-card');
+    addJump('Brief', summaryCard);
     summaryCard.style.marginBottom = '14px';
     summaryCard.append(
       el('div', 'vc-eyebrow', 'Deterministic Zero-Cost Research Brief (No LLM)'),
@@ -1345,6 +1408,7 @@
       r.sec && r.sec.quarterlyTtmHistory
     );
     const chartGrid = el('div', 'vc-detail-grid');
+    addJump('Charts', chartGrid);
     const pCard = el('div', 'vc-detail-card');
     const pHead = el('div', 'vc-between');
     pHead.style.marginBottom = '6px';
@@ -1463,6 +1527,7 @@
         : null;
     const rsCard = el('div', 'vc-detail-card');
     rsCard.style.marginBottom = '14px';
+    addJump('Rel Strength', rsCard);
     const rsHead = el('div', 'vc-between');
     rsHead.append(el('h3', '', `Relative Strength, Beta & Volatility vs. SPY${sectorBench !== 'SPY' ? ` & ${sectorBench}` : ''}`));
     if (!rsSpy || !rsSpy.available) {
@@ -1471,7 +1536,7 @@
       bLoadBench.onclick = async () => {
         bLoadBench.disabled = true;
         bLoadBench.textContent = 'Loading...';
-        await loadBenchmarks();
+        await loadBenchmarks(false);
         if (activeDetailSymbol === sym) openCompanyDetail(sym);
       };
       rsHead.append(bLoadBench);
@@ -1521,6 +1586,7 @@
 
     // 3. Viden Score Breakdown + Entry Zones + Growth-at-Discount Audit
     const analyticsGrid = el('div', 'vc-detail-grid');
+    addJump('Score & Zones', analyticsGrid);
 
     // Score card
     const scCard = el('div', 'vc-detail-card');
@@ -1598,6 +1664,7 @@
     if (r.sec) {
       const secCard = el('div', 'vc-detail-card');
       secCard.style.marginBottom = '14px';
+      addJump('SEC Forensics', secCard);
       secCard.append(el('h3', '', `SEC EDGAR Earnings Quality, Forensics & Filings (${r.sec.entityName || sym})`));
       if (!r.sec.available) {
         secCard.append(el('p', 'vc-muted', r.sec.reason || 'SEC EDGAR facts unavailable for this listing.'));
@@ -1699,12 +1766,14 @@
     // 5. Scenario Lab, 2D Sensitivity, Probability-Weighted, DCF & Reverse DCF (Answers Q4!)
     const labCard = el('div', 'vc-detail-card');
     labCard.style.marginBottom = '14px';
+    addJump('Scenario Lab', labCard);
     renderScenarioLabSection(labCard, r);
     content.append(labCard);
 
     // 6. Imported Deep Dive & Scorecard (Clearly Labeled Imported Judgments)
     if ((Array.isArray(q.dive) && q.dive.length) || (Array.isArray(q.scores) && q.scores.length)) {
       const resGrid = el('div', 'vc-detail-grid');
+      addJump('Deep Dive', resGrid);
       if (Array.isArray(q.dive) && q.dive.length) {
         const dCard = el('div', 'vc-detail-card');
         dCard.append(el('h3', '', `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'} (Imported Judgment)`));
@@ -2766,7 +2835,7 @@
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261223a', { cache: 'no-cache' });
+      const res = await fetch('/capital/research-data.json?v=20261223b', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
@@ -2834,11 +2903,11 @@
   // -------------------------------------------------------------------------
   function applyThemeAndOfflineUi() {
     document.documentElement.setAttribute('data-theme', state.settings.darkMode ? 'dark' : 'light');
-    $('themeToggle').textContent = state.settings.darkMode ? 'Light Mode' : 'Dark Mode';
+    $('themeToggle').textContent = state.settings.darkMode ? 'Light' : 'Dark';
     $('themeToggle').setAttribute('aria-pressed', String(state.settings.darkMode));
 
     const off = Boolean(state.settings.offlineMode);
-    $('offlineToggle').textContent = off ? 'Offline Mode (Blocked)' : 'Online Mode';
+    $('offlineToggle').textContent = off ? 'Offline' : 'Online';
     $('offlineToggle').classList.toggle('is-offline', off);
     $('offlineToggle').setAttribute('aria-pressed', String(off));
     $('autoRefreshCheck').checked = Boolean(state.settings.autoRefreshWeekday);
@@ -2876,6 +2945,24 @@
   // -------------------------------------------------------------------------
   // Wire Event Handlers
   // -------------------------------------------------------------------------
+  // Auto-close popover menus when choosing an item, clicking outside, or pressing Escape
+  document.addEventListener('click', (e) => {
+    const clickedItem = e.target.closest && e.target.closest('.vc-menu-item');
+    if (clickedItem) {
+      const parentMenu = clickedItem.closest('details.vc-menu');
+      if (parentMenu) parentMenu.open = false;
+      return;
+    }
+    document.querySelectorAll('details.vc-menu[open]').forEach((menu) => {
+      if (!menu.contains(e.target)) menu.open = false;
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('details.vc-menu[open]').forEach((menu) => (menu.open = false));
+    }
+  });
+
   $('modalCloseBtn').onclick = () => $('modalDialog').close();
 
   $('themeToggle').onclick = () => {
@@ -2907,6 +2994,15 @@
   $('demoBtn').onclick = loadSyntheticDemo;
   $('scoreWeightsBtn').onclick = openScoreWeightsModal;
   $('columnsBtn').onclick = openColumnsModal;
+
+  if ($('mobileSortSelect')) {
+    $('mobileSortSelect').onchange = (e) => {
+      const [col, dir] = String(e.target.value || 'rank:1').split(':');
+      sortCol = col || 'rank';
+      sortDir = Number(dir) === -1 ? -1 : 1;
+      renderAll();
+    };
+  }
 
   $('mobileModeToggle').onclick = () => {
     state.settings.compactMobileCards = !state.settings.compactMobileCards;
@@ -3154,6 +3250,8 @@
   }
 
   // Initial Boot
+  const md = $('morningDetails');
+  if (md && window.innerWidth <= 720) md.open = false;
   applyThemeAndOfflineUi();
   renderAll();
   loadPublishedResearch(false).finally(() => {
