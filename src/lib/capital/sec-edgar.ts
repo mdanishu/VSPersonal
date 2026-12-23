@@ -10,6 +10,7 @@ export interface SecFilingLink {
   filed: string;
   periodEnd: string;
   accession: string;
+  items?: string[];
   url: string;
 }
 
@@ -19,14 +20,42 @@ export interface SecAnnualPoint {
   filed: string;
   form: string;
   revenue: number | null;
+  grossProfit: number | null;
   netIncome: number | null;
   operatingIncome: number | null;
   epsDiluted: number | null;
   operatingCashFlow: number | null;
   capex: number | null;
   fcf: number | null;
+  sbc: number | null;
   dilutedShares: number | null;
+  grossMarginPct: number | null;
+  operatingMarginPct: number | null;
+  netMarginPct: number | null;
   filingUrl: string;
+}
+
+export interface SecQuarterlyTtmPoint {
+  periodEnd: string;
+  filed: string;
+  form: string;
+  ttmEps: number | null;
+  ttmRevenue: number | null;
+  method: 'ttm-quarterly' | 'latest-annual' | 'unavailable';
+  filingUrl: string;
+}
+
+export interface SecForensicsSummary {
+  fcfConversionPct: number | null;
+  sbcPctRevenue: number | null;
+  sbcPctFcf: number | null;
+  trueFcfExSbc: number | null;
+  shareCountChangePct: number | null;
+  shareCountCagrPct: number | null;
+  shareCountSpanYears: number | null;
+  avgGrossMargin5yPct: number | null;
+  avgOpMargin5yPct: number | null;
+  avgNetMargin5yPct: number | null;
 }
 
 export interface SecFundamentalsResult {
@@ -41,14 +70,18 @@ export interface SecFundamentalsResult {
   latestFiledDate?: string | null;
   ttm?: {
     revenue: number | null;
+    grossProfit: number | null;
     netIncome: number | null;
     operatingIncome: number | null;
     epsDiluted: number | null;
     operatingCashFlow: number | null;
     capex: number | null;
     fcf: number | null;
+    sbc: number | null;
+    trueFcfExSbc: number | null;
     revenueYoYPct: number | null;
     epsYoYPct: number | null;
+    grossMarginPct: number | null;
     operatingMarginPct: number | null;
     netMarginPct: number | null;
     periodMethod: 'ttm-quarterly' | 'latest-annual' | 'unavailable';
@@ -64,8 +97,11 @@ export interface SecFundamentalsResult {
     roicPct: number | null;
     interestCoverage: number | null;
   };
+  forensics?: SecForensicsSummary;
   annualHistory?: SecAnnualPoint[];
+  quarterlyTtmHistory?: SecQuarterlyTtmPoint[];
   filings?: SecFilingLink[];
+  recentFilings?: SecFilingLink[];
   warnings: string[];
   provenance: {
     source: string;
@@ -360,6 +396,98 @@ export function computeTtmFlow(
   return { value: null, priorValue: null, periodEnd: null, filed: null, method: 'unavailable' };
 }
 
+/**
+ * Builds a point-in-time quarterly rolling TTM EPS & revenue series (up to 24 quarters)
+ * strictly filtering to facts filed on or before each quarter's filing date (zero look-ahead bias).
+ */
+export function computeQuarterlyTtmHistory(
+  epsEntries: RawFactEntry[],
+  revEntries: RawFactEntry[],
+  cik: string,
+  asOfFiledDate?: string
+): SecQuarterlyTtmPoint[] {
+  const allowedForms = new Set(['10-K', '10-K/A', '10-Q', '10-Q/A', '20-F', '20-F/A']);
+  // Identify unique quarterly/annual period ends using their EARLIEST filing date (initial public release,
+  // avoiding comparative rows in later 10-Q/10-K filings that overwrite filed date and create look-ahead bias).
+  const byPeriod = new Map<string, { periodEnd: string; filed: string; form: string; accn?: string }>();
+  for (const e of epsEntries) {
+    if (!e || typeof e.val !== 'number' || !Number.isFinite(e.val)) continue;
+    if (!e.start || !e.end || !e.filed) continue;
+    if (e.form && !allowedForms.has(e.form)) continue;
+    if (asOfFiledDate && e.filed > asOfFiledDate) continue;
+    const d = daysBetween(e.start, e.end);
+    if (d === null || d < 70 || d > 385) continue;
+    const prev = byPeriod.get(e.end);
+    if (!prev || e.filed < prev.filed) {
+      byPeriod.set(e.end, {
+        periodEnd: e.end,
+        filed: e.filed,
+        form: e.form || '10-Q',
+        accn: e.accn
+      });
+    }
+  }
+
+  const candidatePeriods = Array.from(byPeriod.values())
+    .sort((a, b) => a.periodEnd.localeCompare(b.periodEnd))
+    .slice(-24);
+
+  const out: SecQuarterlyTtmPoint[] = [];
+  for (const cand of candidatePeriods) {
+    const epsAtDate = computeTtmFlow(epsEntries, cand.filed);
+    if (epsAtDate.value === null || epsAtDate.periodEnd !== cand.periodEnd) continue;
+    const revAtDate = computeTtmFlow(revEntries, cand.filed);
+    out.push({
+      periodEnd: cand.periodEnd,
+      filed: cand.filed,
+      form: cand.form,
+      ttmEps: Number(epsAtDate.value.toFixed(4)),
+      ttmRevenue: revAtDate.value !== null ? revAtDate.value : null,
+      method: epsAtDate.method,
+      filingUrl: buildSecFilingUrl(cik, cand.accn)
+    });
+  }
+  return out;
+}
+
+export function parseRecentSubmissionsFilings(
+  cik: string,
+  submissionsJson: any,
+  limit = 10
+): SecFilingLink[] {
+  const recent = submissionsJson && submissionsJson.filings && submissionsJson.filings.recent;
+  if (!recent || !Array.isArray(recent.form)) return [];
+
+  const allowed = new Set(['10-K', '10-K/A', '10-Q', '10-Q/A', '8-K', '8-K/A', '20-F', '6-K']);
+  const out: SecFilingLink[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < recent.form.length && out.length < limit; i += 1) {
+    const form = String(recent.form[i] || '').toUpperCase();
+    if (!allowed.has(form)) continue;
+    const accn = String(recent.accessionNumber?.[i] || '');
+    const filed = String(recent.filingDate?.[i] || '');
+    const reportDate = String(recent.reportDate?.[i] || filed);
+    if (!accn || !filed || seen.has(accn)) continue;
+    seen.add(accn);
+    const rawItems = recent.items?.[i];
+    const items = Array.isArray(rawItems)
+      ? rawItems.map(String).filter(Boolean)
+      : typeof rawItems === 'string' && rawItems.trim()
+        ? rawItems.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+    out.push({
+      form,
+      filed,
+      periodEnd: reportDate,
+      accession: accn,
+      ...(items && items.length ? { items } : {}),
+      url: buildSecFilingUrl(cik, accn)
+    });
+  }
+  return out;
+}
+
 export function parseSecCompanyFacts(
   symbol: string,
   cik: string,
@@ -383,6 +511,7 @@ export function parseSecCompanyFacts(
     ],
     ['USD']
   );
+  const grossProfitSeries = pickFactSeries(facts, ['GrossProfit'], ['USD']);
   const niSeries = pickFactSeries(facts, ['NetIncomeLoss', 'ProfitLoss'], ['USD']);
   const opIncSeries = pickFactSeries(facts, ['OperatingIncomeLoss', 'OperatingProfitLoss'], ['USD']);
   const epsSeries = pickFactSeries(
@@ -401,6 +530,15 @@ export function parseSecCompanyFacts(
       'PaymentsToAcquirePropertyPlantAndEquipment',
       'CapitalExpenditure',
       'PaymentsToAcquireProductiveAssets'
+    ],
+    ['USD']
+  );
+  const sbcSeries = pickFactSeries(
+    facts,
+    [
+      'ShareBasedCompensation',
+      'AllocatedShareBasedCompensationExpense',
+      'EmployeeServiceShareBasedCompensationNonvestedAwardsTotalCompensationCostNotYetRecognized'
     ],
     ['USD']
   );
@@ -441,17 +579,22 @@ export function parseSecCompanyFacts(
   }
 
   const revTtm = computeTtmFlow(revSeries.entries, asOfFiledDate);
+  const gpTtm = computeTtmFlow(grossProfitSeries.entries, asOfFiledDate);
   const niTtm = computeTtmFlow(niSeries.entries, asOfFiledDate);
   const opIncTtm = computeTtmFlow(opIncSeries.entries, asOfFiledDate);
   const epsTtm = computeTtmFlow(epsSeries.entries, asOfFiledDate);
   const ocfTtm = computeTtmFlow(ocfSeries.entries, asOfFiledDate);
   const capexTtm = computeTtmFlow(capexSeries.entries, asOfFiledDate);
+  const sbcTtm = computeTtmFlow(sbcSeries.entries, asOfFiledDate);
   const interestTtm = computeTtmFlow(interestSeries.entries, asOfFiledDate);
 
   const fcfTtmVal =
     ocfTtm.value !== null && capexTtm.value !== null
       ? ocfTtm.value - Math.abs(capexTtm.value)
       : null;
+  const sbcTtmVal = sbcTtm.value !== null && sbcTtm.value >= 0 ? sbcTtm.value : null;
+  const trueFcfExSbc =
+    fcfTtmVal !== null && sbcTtmVal !== null ? fcfTtmVal - sbcTtmVal : null;
 
   const revenueYoYPct =
     revTtm.value !== null && revTtm.priorValue !== null && revTtm.priorValue > 0
@@ -460,6 +603,10 @@ export function parseSecCompanyFacts(
   const epsYoYPct =
     epsTtm.value !== null && epsTtm.priorValue !== null && epsTtm.priorValue > 0
       ? Number((((epsTtm.value - epsTtm.priorValue) / epsTtm.priorValue) * 100).toFixed(2))
+      : null;
+  const grossMarginPct =
+    gpTtm.value !== null && revTtm.value !== null && revTtm.value > 0
+      ? Number(((gpTtm.value / revTtm.value) * 100).toFixed(2))
       : null;
   const operatingMarginPct =
     opIncTtm.value !== null && revTtm.value !== null && revTtm.value > 0
@@ -515,13 +662,16 @@ export function parseSecCompanyFacts(
     interestCoverage = Number((opIncTtm.value / Math.abs(interestTtm.value)).toFixed(2));
   }
 
-  // Annual history (last 6 fiscal years) for point-in-time historical valuation
+  // Annual history (last 6 fiscal years) for forensics, margins & valuation
   const annualRevs = extractAnnualFlows(revSeries.entries, asOfFiledDate);
+  const annualGp = extractAnnualFlows(grossProfitSeries.entries, asOfFiledDate);
   const annualEps = extractAnnualFlows(epsSeries.entries, asOfFiledDate);
   const annualNi = extractAnnualFlows(niSeries.entries, asOfFiledDate);
   const annualOpInc = extractAnnualFlows(opIncSeries.entries, asOfFiledDate);
   const annualOcf = extractAnnualFlows(ocfSeries.entries, asOfFiledDate);
   const annualCapex = extractAnnualFlows(capexSeries.entries, asOfFiledDate);
+  const annualSbc = extractAnnualFlows(sbcSeries.entries, asOfFiledDate);
+  const annualSharesFlow = extractAnnualFlows(sharesSeries.entries, asOfFiledDate);
 
   const periodEnds = Array.from(
     new Set([
@@ -535,39 +685,99 @@ export function parseSecCompanyFacts(
 
   const byEndMap = (arr: RawFactEntry[]) => new Map(arr.map((e) => [e.end, e]));
   const revByEnd = byEndMap(annualRevs);
+  const gpByEnd = byEndMap(annualGp);
   const epsByEnd = byEndMap(annualEps);
   const niByEnd = byEndMap(annualNi);
   const opByEnd = byEndMap(annualOpInc);
   const ocfByEnd = byEndMap(annualOcf);
   const capexByEnd = byEndMap(annualCapex);
+  const sbcByEnd = byEndMap(annualSbc);
+  const sharesFlowByEnd = byEndMap(annualSharesFlow);
+  const sharesInstByEnd = byEndMap(sharesList);
 
   const annualHistory: SecAnnualPoint[] = periodEnds.map((end) => {
     const r = revByEnd.get(end);
+    const gp = gpByEnd.get(end);
     const ep = epsByEnd.get(end);
     const n = niByEnd.get(end);
     const op = opByEnd.get(end);
     const ocf = ocfByEnd.get(end);
     const cap = capexByEnd.get(end);
+    const sbc = sbcByEnd.get(end);
+    const sh = sharesFlowByEnd.get(end) || sharesInstByEnd.get(end);
     const anchor = r || ep || n;
     const accn = anchor ? anchor.accn : undefined;
-    const fy = anchor && anchor.fy ? anchor.fy : Number(end.slice(0, 4));
+    // Derive fiscal year from periodEnd (not anchor.fy, which reflects comparative 10-K filing year)
+    const fy = Number(end.slice(0, 4));
     const fcf = ocf && cap ? ocf.val - Math.abs(cap.val) : null;
+    const revVal = r ? r.val : null;
+    const gm = gp && revVal && revVal > 0 ? Number(((gp.val / revVal) * 100).toFixed(2)) : null;
+    const om = op && revVal && revVal > 0 ? Number(((op.val / revVal) * 100).toFixed(2)) : null;
+    const nm = n && revVal && revVal > 0 ? Number(((n.val / revVal) * 100).toFixed(2)) : null;
     return {
       fiscalYear: fy,
       periodEnd: end,
       filed: (anchor && anchor.filed) || end,
       form: (anchor && anchor.form) || '10-K',
-      revenue: r ? r.val : null,
+      revenue: revVal,
+      grossProfit: gp ? gp.val : null,
       netIncome: n ? n.val : null,
       operatingIncome: op ? op.val : null,
       epsDiluted: ep ? ep.val : null,
       operatingCashFlow: ocf ? ocf.val : null,
       capex: cap ? Math.abs(cap.val) : null,
       fcf,
-      dilutedShares: null,
+      sbc: sbc && sbc.val >= 0 ? sbc.val : null,
+      dilutedShares: sh && sh.val > 0 ? sh.val : null,
+      grossMarginPct: gm,
+      operatingMarginPct: om,
+      netMarginPct: nm,
       filingUrl: buildSecFilingUrl(cik, accn)
     };
   });
+
+  // Forensics & 5-year margin / share dilution aggregates
+  const avgNum = (vals: Array<number | null>): number | null => {
+    const valid = vals.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    if (!valid.length) return null;
+    return Number((valid.reduce((a, b) => a + b, 0) / valid.length).toFixed(2));
+  };
+  const recent5 = annualHistory.slice(-5);
+  const avgGrossMargin5yPct = avgNum(recent5.map((a) => a.grossMarginPct));
+  const avgOpMargin5yPct = avgNum(recent5.map((a) => a.operatingMarginPct));
+  const avgNetMargin5yPct = avgNum(recent5.map((a) => a.netMarginPct));
+
+  const fcfConversionPct =
+    fcfTtmVal !== null && niTtm.value !== null && niTtm.value > 0
+      ? Number(((fcfTtmVal / niTtm.value) * 100).toFixed(1))
+      : null;
+  const sbcPctRevenue =
+    sbcTtmVal !== null && revTtm.value !== null && revTtm.value > 0
+      ? Number(((sbcTtmVal / revTtm.value) * 100).toFixed(2))
+      : null;
+  const sbcPctFcf =
+    sbcTtmVal !== null && fcfTtmVal !== null && fcfTtmVal > 0
+      ? Number(((sbcTtmVal / fcfTtmVal) * 100).toFixed(1))
+      : null;
+
+  const sharePoints = annualHistory.filter((a) => typeof a.dilutedShares === 'number' && a.dilutedShares > 0);
+  let shareCountChangePct: number | null = null;
+  let shareCountCagrPct: number | null = null;
+  let shareCountSpanYears: number | null = null;
+  if (sharePoints.length >= 2) {
+    const first = sharePoints[Math.max(0, sharePoints.length - 5)]; // Up to 4-year span when 5+ FYs exist
+    const last = sharePoints[sharePoints.length - 1];
+    const msDiff = Date.parse(last.periodEnd) - Date.parse(first.periodEnd);
+    const span = Math.max(1, Math.round(msDiff / (365.25 * 86400000)));
+    if (first.dilutedShares && last.dilutedShares && first.dilutedShares > 0) {
+      shareCountSpanYears = span;
+      shareCountChangePct = Number((((last.dilutedShares / first.dilutedShares) - 1) * 100).toFixed(2));
+      shareCountCagrPct = Number(((Math.pow(last.dilutedShares / first.dilutedShares, 1 / span) - 1) * 100).toFixed(2));
+    }
+  }
+
+  // Quarterly rolling TTM history (zero look-ahead bias)
+  const quarterlyTtmHistory = computeQuarterlyTtmHistory(epsSeries.entries, revSeries.entries, cik, asOfFiledDate);
 
   // Collect unique recent filings with direct SEC URLs
   const filingSeen = new Set<string>();
@@ -586,7 +796,7 @@ export function parseSecCompanyFacts(
       accession: e.accn,
       url: buildSecFilingUrl(cik, e.accn)
     });
-    if (filings.length >= 6) break;
+    if (filings.length >= 8) break;
   }
 
   const asOfPeriod = revTtm.periodEnd || epsTtm.periodEnd || bsPeriodEnd || null;
@@ -607,14 +817,18 @@ export function parseSecCompanyFacts(
     latestFiledDate,
     ttm: {
       revenue: revTtm.value,
+      grossProfit: gpTtm.value,
       netIncome: niTtm.value,
       operatingIncome: opIncTtm.value,
       epsDiluted: epsTtm.value,
       operatingCashFlow: ocfTtm.value,
       capex: capexTtm.value !== null ? Math.abs(capexTtm.value) : null,
       fcf: fcfTtmVal,
+      sbc: sbcTtmVal,
+      trueFcfExSbc,
       revenueYoYPct,
       epsYoYPct,
+      grossMarginPct,
       operatingMarginPct,
       netMarginPct,
       periodMethod: revTtm.method !== 'unavailable' ? revTtm.method : epsTtm.method
@@ -630,8 +844,22 @@ export function parseSecCompanyFacts(
       roicPct,
       interestCoverage
     },
+    forensics: {
+      fcfConversionPct,
+      sbcPctRevenue,
+      sbcPctFcf,
+      trueFcfExSbc,
+      shareCountChangePct,
+      shareCountCagrPct,
+      shareCountSpanYears,
+      avgGrossMargin5yPct,
+      avgOpMargin5yPct,
+      avgNetMargin5yPct
+    },
     annualHistory,
+    quarterlyTtmHistory,
     filings,
+    recentFilings: filings,
     warnings,
     provenance: {
       source: 'SEC EDGAR XBRL Company Facts',
@@ -660,7 +888,6 @@ async function resolveCik(
     }
     tickerMapCache = { expiresAt: nowMs + TICKER_CACHE_TTL_MS, map };
   }
-  // Exact lookup first; SEC uses hyphens (BRK-B) whereas some tickers use dots (BRK.B)
   return (
     tickerMapCache.map.get(symbol) ||
     tickerMapCache.map.get(symbol.replace(/\./g, '-')) ||
@@ -682,7 +909,6 @@ export async function fetchSecFundamentals(
     if (cached && cached.expiresAt > nowMs) return cached.value;
   }
 
-  // Non-US exchange suffixes (e.g. .DE, .L, .TO) do not file 10-K/10-Q in SEC EDGAR under local suffix
   if (/\.(DE|L|TO|PA|AS|SW|HK|T)$/i.test(symbol)) {
     return {
       symbol,
@@ -719,6 +945,20 @@ export async function fetchSecFundamentals(
   const factsUrl = `https://data.sec.gov/api/xbrl/companyfacts/CIK${match.cik}.json`;
   const rawFacts = await secFetchJson(factsUrl, fetchImpl);
   const parsed = parseSecCompanyFacts(symbol, match.cik, match.title, rawFacts, nowMs);
+
+  // Best-effort fetch of recent 10-K / 10-Q / 8-K submissions feed (respects SEC pacer; non-fatal)
+  try {
+    const subUrl = `https://data.sec.gov/submissions/CIK${match.cik}.json`;
+    const subJson = await secFetchJson(subUrl, fetchImpl);
+    const subFilings = parseRecentSubmissionsFilings(match.cik, subJson, 10);
+    if (subFilings.length) {
+      parsed.recentFilings = subFilings;
+      parsed.filings = subFilings.slice(0, 6);
+    }
+  } catch {
+    // Keep companyfacts-derived filings list if submissions endpoint fails or times out
+  }
+
   factsCache.set(symbol, { expiresAt: nowMs + FACTS_CACHE_TTL_MS, value: parsed });
   return parsed;
 }
