@@ -2758,6 +2758,48 @@
     });
   }
 
+  async function loadPublishedResearch(forceReload) {
+    try {
+      const res = await fetch('/capital/research-data.json', { cache: 'no-cache' });
+      if (!res.ok) return false;
+      const payload = await res.json();
+      if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
+
+      const hasResearchList = state.lists.some((l) => l.name === 'Research Watchlist' && l.symbols.length > 0);
+      if (!forceReload && state.builtInResearchDate === payload.marketDate && hasResearchList) {
+        return false;
+      }
+
+      if (forceReload) pushUndo('Reload Research Watchlist');
+      const prevListName = currentList() ? currentList().name : '';
+      const prevWasEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
+      const applied = S.applyImportMerge(state, payload, { overwriteUserEdits: false });
+      state = applied.state;
+      state.builtInResearchDate = payload.marketDate || 'loaded';
+
+      // Switch to Research Watchlist on initial load, empty list, synthetic demo, or explicit reload
+      const resIdx = state.lists.findIndex((l) => l.name === 'Research Watchlist');
+      if (resIdx >= 0 && (forceReload || prevWasEmpty || prevListName === 'My Watchlist' || prevListName === 'Synthetic Demo Watchlist')) {
+        state.activeListIndex = resIdx;
+      }
+
+      // Persist full 260-day OHLCV series for all records into IndexedDB for charts & correlation matrix
+      for (const rec of payload.records) {
+        if (rec && rec.symbol && Array.isArray(rec.ohlcv) && rec.ohlcv.length) {
+          S.saveHistoryEntry(rec.symbol, { ohlcv: rec.ohlcv });
+        }
+      }
+
+      persist(
+        `Loaded Viden Capital research watchlist (${payload.records.length} stocks · market close ${payload.marketDate || 'latest'}).`
+      );
+      return true;
+    } catch {
+      if (forceReload) setStatus('Could not load /capital/research-data.json.');
+      return false;
+    }
+  }
+
   function loadSyntheticDemo() {
     const demo = S.buildSyntheticDemoPayload();
     pushUndo('Load Synthetic Demo');
@@ -2853,7 +2895,8 @@
   $('alertsBtn').onclick = openAlertsModal;
   $('refreshBtn').onclick = refreshActiveList;
   if ($('refreshSecBtn')) $('refreshSecBtn').onclick = refreshSecActiveList;
-  if ($('loadBenchBtn')) $('loadBenchBtn').onclick = loadBenchmarks;
+  if ($('loadBenchBtn')) $('loadBenchBtn').onclick = () => loadBenchmarks(false);
+  if ($('loadResearchBtn')) $('loadResearchBtn').onclick = () => loadPublishedResearch(true);
   $('addSymbolsBtn').onclick = openAddSymbolsModal;
   $('demoBtn').onclick = loadSyntheticDemo;
   $('scoreWeightsBtn').onclick = openScoreWeightsModal;
@@ -3107,7 +3150,9 @@
   // Initial Boot
   applyThemeAndOfflineUi();
   renderAll();
-  hydrateBenchmarksFromIdb();
+  loadPublishedResearch(false).finally(() => {
+    hydrateBenchmarksFromIdb();
+  });
   if (boot.migratedFromV1) {
     setStatus(`Migrated viden.capital.v1 safely (backup stored at ${boot.backupKey}).`);
   } else if (boot.storageUnavailable) {
