@@ -804,11 +804,15 @@
     );
     const actions = el('div', 'vc-empty-actions');
 
-    const bDemo = el('button', 'vc-btn vc-btn-primary', 'Load Synthetic Public Demo (6 Fictional Companies)');
+    const bResearch = el('button', 'vc-btn vc-btn-primary', 'Load Research Watchlist (57 Stocks)');
+    bResearch.type = 'button';
+    bResearch.onclick = () => loadPublishedResearch(true);
+
+    const bDemo = el('button', 'vc-btn', 'Load Synthetic Demo (6 Fictional)');
     bDemo.type = 'button';
     bDemo.onclick = loadSyntheticDemo;
 
-    const bImport = el('button', 'vc-btn', 'Import Private JSON / CSV');
+    const bImport = el('button', 'vc-btn', 'Import JSON / CSV');
     bImport.type = 'button';
     bImport.onclick = () => $('importFile').click();
 
@@ -823,7 +827,7 @@
       renderAll();
     };
 
-    actions.append(bDemo, bImport, bAdd, bThesis);
+    actions.append(bResearch, bDemo, bImport, bAdd, bThesis);
     wrap.append(actions);
     box.append(wrap);
   }
@@ -2760,7 +2764,9 @@
 
   async function loadPublishedResearch(forceReload) {
     try {
-      const res = await fetch('/capital/research-data.json', { cache: 'no-cache' });
+      const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
+      if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
+      const res = await fetch('/capital/research-data.json?v=20261223a', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
