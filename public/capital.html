@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Viden Capital · Investment Research Terminal</title>
+  <link rel="stylesheet" href="/capital/capital.css">
+</head>
+<body>
+  <a class="vc-skip" href="#workspace">Skip to research workspace</a>
+
+  <header class="vc-header">
+    <div class="vc-header-inner">
+      <div class="vc-brand">
+        <span class="vc-brand-name">Viden Strategy</span>
+        <span class="vc-brand-sub">Capital Terminal</span>
+      </div>
+      <div class="vc-header-actions">
+        <span id="storageScopeBadge" class="vc-badge" title="Browser storage is isolated per origin (preview vs production)">Local-only · No tracking</span>
+        <button type="button" id="offlineToggle" class="vc-header-btn" aria-pressed="false">Online Mode</button>
+        <button type="button" id="themeToggle" class="vc-header-btn" aria-pressed="false">Dark Mode</button>
+        <button type="button" id="alertsBtn" class="vc-header-btn">Alerts <span id="alertsCount" class="vc-badge">0</span></button>
+        <a href="/" class="vc-header-link">Viden Strategy ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="workspace" class="vc-main">
+    <!-- Morning Summary Panel -->
+    <section class="vc-panel" aria-label="Morning summary">
+      <div class="vc-between">
+        <div>
+          <div class="vc-eyebrow">Daily Research Brief · Evidence-Based · Zero Cost</div>
+          <h1 style="font-size:22px;margin-top:2px">Morning Summary</h1>
+        </div>
+        <div class="vc-row">
+          <button type="button" id="refreshBtn" class="vc-btn vc-btn-primary">Refresh Prices</button>
+          <label class="vc-file-btn" tabindex="0">
+            Import JSON / CSV
+            <input type="file" id="importFile" accept=".json,.csv" hidden>
+          </label>
+          <button type="button" id="syncFileBtn" class="vc-btn" title="Open a daily refresh JSON file produced by the local scheduler">Sync Local File</button>
+          <button type="button" id="exportJsonBtn" class="vc-btn">Export JSON</button>
+          <button type="button" id="exportHtmlBtn" class="vc-btn">Offline HTML</button>
+        </div>
+      </div>
+
+      <div id="morningKpis" class="vc-morning-grid"></div>
+      <div id="morningHighlights" class="vc-morning-highlights"></div>
+
+      <div class="vc-between" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--vc-border)">
+        <label class="vc-row" style="font-size:12.5px;color:var(--vc-muted);cursor:pointer">
+          <input type="checkbox" id="autoRefreshCheck">
+          Opt-in weekday refresh after 4:30 PM ET while open (sends individual tickers to public chart providers)
+        </label>
+        <span id="syncStatus" class="vc-muted"></span>
+      </div>
+    </section>
+
+    <!-- Watchlist & Workspace Controls -->
+    <section class="vc-panel" aria-label="Watchlist and screening controls">
+      <div class="vc-between">
+        <div class="vc-row">
+          <select id="listSelect" class="vc-select" aria-label="Select watchlist"></select>
+          <button type="button" id="addSymbolsBtn" class="vc-btn vc-btn-primary">+ Add Tickers</button>
+          <button type="button" id="newListBtn" class="vc-btn vc-btn-sm">New List</button>
+          <button type="button" id="renameListBtn" class="vc-btn vc-btn-sm">Rename</button>
+          <button type="button" id="dupListBtn" class="vc-btn vc-btn-sm">Duplicate</button>
+          <button type="button" id="moveLeftBtn" class="vc-btn vc-btn-sm" title="Move list left">◀</button>
+          <button type="button" id="moveRightBtn" class="vc-btn vc-btn-sm" title="Move list right">▶</button>
+          <button type="button" id="delListBtn" class="vc-btn vc-btn-sm vc-btn-danger">Delete List</button>
+          <button type="button" id="undoBtn" class="vc-btn vc-btn-sm" disabled>Undo</button>
+        </div>
+        <div class="vc-row">
+          <button type="button" id="demoBtn" class="vc-btn vc-btn-sm vc-btn-gold">Load Synthetic Demo</button>
+          <button type="button" id="scoreWeightsBtn" class="vc-btn vc-btn-sm">Score Weights</button>
+          <button type="button" id="columnsBtn" class="vc-btn vc-btn-sm">Columns</button>
+          <button type="button" id="saveViewBtn" class="vc-btn vc-btn-sm">Save View</button>
+        </div>
+      </div>
+
+      <!-- Primary Workspace Views -->
+      <div id="viewTabs" class="vc-row" role="tablist" aria-label="Research views" style="margin-top:12px"></div>
+
+      <!-- Quick Screens & Search -->
+      <div class="vc-between" style="margin-top:10px">
+        <div id="screenBar" class="vc-row" aria-label="Quick screens"></div>
+        <div class="vc-row">
+          <select id="tagFilter" class="vc-select" aria-label="Filter by tag" style="min-height:34px;font-size:12.5px">
+            <option value="">All tags</option>
+          </select>
+          <input type="search" id="searchInput" class="vc-input" placeholder="Search ticker, name, theme..." aria-label="Filter instruments" style="min-height:34px;width:210px">
+          <button type="button" id="mobileModeToggle" class="vc-btn vc-btn-sm" title="Toggle mobile cards vs table">Cards</button>
+        </div>
+      </div>
+
+      <div id="savedViewsBar" class="vc-row" style="margin-top:8px"></div>
+      <div id="statusBar" class="vc-status-bar" role="status" aria-live="polite"></div>
+
+      <!-- Main Workspace Output -->
+      <div id="workspaceContent"></div>
+    </section>
+
+    <!-- Transparency & Privacy Footer -->
+    <section class="vc-panel" aria-label="Privacy, storage and data transparency">
+      <details>
+        <summary style="cursor:pointer;font-weight:600;color:var(--vc-accent)">Privacy, Storage Isolation, Data Provenance &amp; Closed-Browser Scheduler</summary>
+        <div class="vc-detail-grid" style="margin-top:12px">
+          <div>
+            <p class="vc-muted" style="margin-top:0">
+              <strong>Local-only storage:</strong> Watchlists, notes, manual targets, and imported research remain strictly inside this browser (localStorage + IndexedDB). Browser storage is not encrypted and is separate between preview and production origins. Export JSON before switching devices or clearing browser data. No advertising, cookies, or behavioral tracking run on <code>/capital</code>.
+            </p>
+            <p class="vc-muted">
+              <strong>Public data requests:</strong> Clicking Refresh Prices sends individual ticker symbols to our public quote proxy (Yahoo Finance Chart v8 primary with Stooq CSV fallback) and SEC EDGAR XBRL Company Facts when requested. Toggle <strong>Offline Mode</strong> above to block all outbound network requests while reviewing imported data.
+            </p>
+          </div>
+          <div>
+            <p class="vc-muted" style="margin-top:0">
+              <strong>Calculations &amp; provenance:</strong> Signed drawdown = <code>price / ATH − 1</code>; recovery upside = <code>ATH / price − 1</code> (never uses a 2-year high as ATH). P/E discount = <code>1 − trailing P/E / positive 5Y avg P/E</code>. Workbook ratings and entry zones remain immutable by snapshot; recalculated reference zones use verified 200D SMA, 52-week low, and trailing EPS × 5Y P/E with 3% deduplication and ±2% bands capped at price. Zone crossing alerts use fixed prior bands only. Unknown inputs never pass screens silently.
+            </p>
+            <p class="vc-muted">
+              <strong>Closed-browser updates:</strong> Run <code>node scripts/capital/daily-refresh.mjs --print-schedule</code> on your trusted machine outside Git to schedule weekday post-close snapshots, then open <code>latest.json</code> via <strong>Sync Local File</strong> or <strong>Import JSON</strong>. Research tool only — not investment advice or brokerage execution.
+            </p>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <!-- Generic Form / Merge Preview / Settings Modal -->
+  <dialog id="modalDialog" class="vc-dialog">
+    <div class="vc-between" style="margin-bottom:12px">
+      <h2 id="modalTitle" style="font-size:20px"></h2>
+      <button type="button" id="modalCloseBtn" class="vc-btn vc-btn-sm">Close</button>
+    </div>
+    <div id="modalBody"></div>
+  </dialog>
+
+  <!-- Full-Screen Company Detail Drawer -->
+  <dialog id="detailDialog" class="vc-dialog vc-dialog-wide">
+    <div id="detailContent"></div>
+  </dialog>
+
+  <script src="/capital/math.js"></script>
+  <script src="/capital/thesis.js"></script>
+  <script src="/capital/storage.js"></script>
+  <script src="/capital/charts.js"></script>
+  <script src="/capital/app.js"></script>
+</body>
+</html>
