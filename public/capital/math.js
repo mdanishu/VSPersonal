@@ -1778,8 +1778,394 @@
     };
   }
 
+  // -------------------------------------------------------------------------
+  // 11. Watchlist Exposure & Hidden-Factor X-Ray + Correlation Clusters
+  // -------------------------------------------------------------------------
+  const MACRO_FACTOR_RULES = [
+    {
+      id: 'ai-datacenter',
+      label: 'Hyperscaler AI & Data Center Capex',
+      re: /\b(ai|artificial intelligence|gpu|hbm|asic|xpu|data[- ]?center|hyperscal|liquid cooling|cdu|cloud|inference|llm|blackwell|foundry|trainium|tpu)\b/i
+    },
+    {
+      id: 'us-grid',
+      label: 'Grid Transmission, Switchgear & Electrification Gear',
+      re: /\b(grid|transformer|switchgear|hvdc|substation|busway|transmission|cable|interconnect|power control|linemen|electrical distribution|wiring)\b/i
+    },
+    {
+      id: 'power-gen',
+      label: 'Baseload Power Generation & Nuclear',
+      re: /\b(nuclear|uranium|reactor|smr|baseload|ercot|pjm|gas turbine|gtcc|utility|power generation|ppa|hydroelectric|geothermal)\b/i
+    },
+    {
+      id: 'metals-mining',
+      label: 'Electrification Metals, Steel & Mining',
+      re: /\b(copper|lithium|aluminum|alumina|iron ore|gold|zinc|rebar|steel|eaf|mining|smelter|molybdenum|potash)\b/i
+    },
+    {
+      id: 'solar-storage',
+      label: 'Utility Solar, Microinverters & Battery Storage',
+      re: /\b(solar|tracker|cdte|photovoltaic|microinverter|megapack|bess|battery storage|fuel cell|electrolyzer|renewable)\b/i
+    },
+    {
+      id: 'oil-gas-lng',
+      label: 'Natural Gas, Oil & Global LNG',
+      re: /\b(natural gas|marcellus|permian|lng|crude|refin|oil|upstream|midstream|pipeline|petrochemical|hydrocarbon)\b/i
+    },
+    {
+      id: 'industrial-gases-health-aero',
+      label: 'Industrial Gases, Aerospace & MedTech',
+      re: /\b(industrial gas|cryogenic|jet engine|aerospace|defense|imaging|ultrasound|radiopharmaceutical|medical|orbital launch|starlink|satellite)\b/i
+    }
+  ];
+
+  function classifyHqRegion(hqRaw) {
+    const s = String(hqRaw || '').trim();
+    if (!s) return 'Other / Unspecified';
+    if (/\b(Canada|ON|BC|SK|QC|AB)\b/i.test(s)) return 'Canada';
+    if (/\b(Germany|France|UK|Ireland|Switzerland|Finland|Europe|London|Munich|Paris|Dublin|Woking)\b/i.test(s)) return 'Europe & UK';
+    if (/\b(Taiwan|Japan|Australia|Israel|Asia|Tokyo|Melbourne|Hsinchu|Herzliya)\b/i.test(s)) return 'Asia-Pacific & Middle East';
+    if (/,\s*[A-Z]{2}\b/.test(s) || /\b(USA|United States)\b/i.test(s)) return 'United States';
+    return 'Other / Unspecified';
+  }
+
+  function computeWatchlistExposureXray(rows, profilesBySymbol, customWeights, options) {
+    const list = Array.isArray(rows) ? rows : [];
+    const profiles = profilesBySymbol || {};
+    const weightsMap = customWeights && typeof customWeights === 'object' ? customWeights : {};
+    const opts = options || {};
+    const clusterThreshold = typeof opts.clusterThreshold === 'number' ? opts.clusterThreshold : 0.72;
+
+    if (!list.length) {
+      return {
+        mode: 'equal',
+        count: 0,
+        rawWeightSum: 0,
+        effectiveN: 0,
+        themeBreakdown: [],
+        macroFactorBreakdown: [],
+        currencyBreakdown: [],
+        hqRegionBreakdown: [],
+        valuationBuckets: [],
+        correlationClusters: [],
+        topCorrelatedPairs: [],
+        weightedStats: {}
+      };
+    }
+
+    // Determine equal-weight vs custom-weight mode
+    let rawWeightSum = 0;
+    for (const r of list) {
+      const w = Number(weightsMap[r.symbol]);
+      if (Number.isFinite(w) && w > 0) rawWeightSum += w;
+    }
+    const useCustom = rawWeightSum > 0;
+    const weights = {};
+    for (const r of list) {
+      if (useCustom) {
+        const w = Number(weightsMap[r.symbol]);
+        weights[r.symbol] = Number.isFinite(w) && w > 0 ? (w / rawWeightSum) * 100 : 0;
+      } else {
+        weights[r.symbol] = 100 / list.length;
+      }
+    }
+
+    const activeRows = list.filter((r) => weights[r.symbol] > 0);
+    const hhi = activeRows.reduce((s, r) => s + Math.pow(weights[r.symbol] / 100, 2), 0);
+    const effectiveN = hhi > 0 ? round(1 / hhi, 1) : 0;
+
+    function aggregateMap(buckets) {
+      return Object.values(buckets)
+        .map((b) => ({
+          label: b.label,
+          id: b.id || b.label,
+          weightPct: round(b.weightPct, 1),
+          count: b.symbols.length,
+          symbols: b.symbols
+        }))
+        .sort((a, b) => b.weightPct - a.weightPct || b.count - a.count);
+    }
+
+    const themeMap = {};
+    const ccyMap = {};
+    const regionMap = {};
+    const factorMap = {};
+    const valMap = {
+      inZone: { id: 'inZone', label: 'In Initial / Aggressive Buy Zone', weightPct: 0, symbols: [] },
+      discounted: { id: 'discounted', label: 'Discounted vs 5Y P/E (≥20%)', weightPct: 0, symbols: [] },
+      gad: { id: 'gad', label: 'Passes Growth at a Discount', weightPct: 0, symbols: [] },
+      elevated: { id: 'elevated', label: 'Elevated Valuation (Fwd P/E > 30x)', weightPct: 0, symbols: [] },
+      privateOrPreRev: { id: 'privateOrPreRev', label: 'Private / Pre-Revenue', weightPct: 0, symbols: [] }
+    };
+
+    let fwdPeSum = 0;
+    let fwdPeW = 0;
+    let offAthSum = 0;
+    let offAthW = 0;
+    let scoreSum = 0;
+    let scoreW = 0;
+
+    for (const r of activeRows) {
+      const w = weights[r.symbol];
+      const bp = profiles[r.symbol] || null;
+
+      // Theme
+      const theme = r.theme || 'Uncategorized';
+      if (!themeMap[theme]) themeMap[theme] = { label: theme, weightPct: 0, symbols: [] };
+      themeMap[theme].weightPct += w;
+      themeMap[theme].symbols.push(r.symbol);
+
+      // Currency
+      const ccy = r.currency || 'USD';
+      if (!ccyMap[ccy]) ccyMap[ccy] = { label: ccy, weightPct: 0, symbols: [] };
+      ccyMap[ccy].weightPct += w;
+      ccyMap[ccy].symbols.push(r.symbol);
+
+      // HQ Region
+      const reg = classifyHqRegion(bp && bp.hq);
+      if (!regionMap[reg]) regionMap[reg] = { label: reg, weightPct: 0, symbols: [] };
+      regionMap[reg].weightPct += w;
+      regionMap[reg].symbols.push(r.symbol);
+
+      // Hidden End-Market Macro Factors (multi-label look-through!)
+      const hay = [
+        r.theme,
+        r.sector,
+        bp && bp.overview,
+        bp && bp.thesisRole,
+        ...((bp && bp.verticals) || []),
+        ...((bp && bp.segments ? bp.segments.map((s) => s.name) : []))
+      ]
+        .filter(Boolean)
+        .join(' ');
+      for (const rule of MACRO_FACTOR_RULES) {
+        if (rule.re.test(hay)) {
+          if (!factorMap[rule.id]) factorMap[rule.id] = { id: rule.id, label: rule.label, weightPct: 0, symbols: [] };
+          factorMap[rule.id].weightPct += w;
+          factorMap[rule.id].symbols.push(r.symbol);
+        }
+      }
+
+      // Valuation buckets
+      const snapZone = parseZoneText(r.initial);
+      const inSnap = Boolean(snapZone && r.price > 0 && r.price >= snapZone.low && r.price <= snapZone.high);
+      const inLive = Boolean(r.zonesInfo && r.zonesInfo.initial && r.zonesInfo.initial.inZone);
+      if (inSnap || inLive) {
+        valMap.inZone.weightPct += w;
+        valMap.inZone.symbols.push(r.symbol);
+      }
+      if (typeof r.discount === 'number' && r.discount >= 20) {
+        valMap.discounted.weightPct += w;
+        valMap.discounted.symbols.push(r.symbol);
+      }
+      if (r.gadInfo && r.gadInfo.passed) {
+        valMap.gad.weightPct += w;
+        valMap.gad.symbols.push(r.symbol);
+      }
+      if (typeof r.forward === 'number' && r.forward > 30) {
+        valMap.elevated.weightPct += w;
+        valMap.elevated.symbols.push(r.symbol);
+      }
+      const isPrivOrPre =
+        (bp && /Private|Pre-Revenue/i.test(bp.basis || '')) ||
+        (r.pe == null && r.forward == null && (r.symbol === 'SPCX' || r.symbol === 'ANT' || r.symbol === 'OKLO'));
+      if (isPrivOrPre) {
+        valMap.privateOrPreRev.weightPct += w;
+        valMap.privateOrPreRev.symbols.push(r.symbol);
+      }
+
+      // Weighted averages
+      if (typeof r.forward === 'number' && r.forward > 0 && r.forward < 250) {
+        fwdPeSum += r.forward * w;
+        fwdPeW += w;
+      }
+      if (typeof r.off === 'number' && Number.isFinite(r.off)) {
+        offAthSum += r.off * w;
+        offAthW += w;
+      }
+      if (typeof r.videnScore === 'number' && Number.isFinite(r.videnScore)) {
+        scoreSum += r.videnScore * w;
+        scoreW += w;
+      }
+    }
+
+    // Correlation Clusters (r >= clusterThreshold) across symbols with OHLCV
+    const ohlcvItems = activeRows
+      .filter((r) => Array.isArray(r.ohlcv) && r.ohlcv.length >= 45)
+      .slice(0, 60)
+      .map((r) => ({ symbol: r.symbol, ohlcv: r.ohlcv }));
+
+    const corr = computeCorrelationMatrix(ohlcvItems, { minOverlap: 40 });
+    const adj = {};
+    const pairList = [];
+    for (let i = 0; i < corr.symbols.length; i += 1) {
+      for (let j = i + 1; j < corr.symbols.length; j += 1) {
+        const val = corr.matrix[i][j];
+        if (val !== null && val >= 0.65) {
+          const a = corr.symbols[i];
+          const b = corr.symbols[j];
+          pairList.push({ a, b, r: val });
+          if (val >= clusterThreshold) {
+            if (!adj[a]) adj[a] = [];
+            if (!adj[b]) adj[b] = [];
+            adj[a].push({ to: b, r: val });
+            adj[b].push({ to: a, r: val });
+          }
+        }
+      }
+    }
+    pairList.sort((x, y) => y.r - x.r);
+
+    // Connected components on high-correlation graph (r >= clusterThreshold)
+    const visited = new Set();
+    const correlationClusters = [];
+    for (const sym of Object.keys(adj)) {
+      if (visited.has(sym)) continue;
+      const comp = [];
+      const queue = [sym];
+      visited.add(sym);
+      while (queue.length) {
+        const cur = queue.shift();
+        comp.push(cur);
+        for (const edge of adj[cur] || []) {
+          if (!visited.has(edge.to)) {
+            visited.add(edge.to);
+            queue.push(edge.to);
+          }
+        }
+      }
+      if (comp.length >= 2) {
+        comp.sort();
+        const edgeVals = [];
+        const compSet = new Set(comp);
+        for (const p of pairList) {
+          if (compSet.has(p.a) && compSet.has(p.b) && p.r >= clusterThreshold) edgeVals.push(p.r);
+        }
+        const avgR = edgeVals.length ? round(edgeVals.reduce((s, v) => s + v, 0) / edgeVals.length, 2) : clusterThreshold;
+        const combinedWeightPct = round(comp.reduce((s, x) => s + (weights[x] || 0), 0), 1);
+        // Pick dominant theme label for the cluster
+        const tCounts = {};
+        for (const x of comp) {
+          const rObj = activeRows.find((it) => it.symbol === x);
+          const t = (rObj && rObj.theme) || 'Cluster';
+          tCounts[t] = (tCounts[t] || 0) + 1;
+        }
+        const domTheme = Object.entries(tCounts).sort((a, b) => b[1] - a[1])[0][0];
+        correlationClusters.push({
+          label: domTheme,
+          symbols: comp,
+          avgR,
+          combinedWeightPct
+        });
+      }
+    }
+    correlationClusters.sort((a, b) => b.combinedWeightPct - a.combinedWeightPct || b.avgR - a.avgR);
+
+    return {
+      mode: useCustom ? 'custom' : 'equal',
+      count: activeRows.length,
+      totalListCount: list.length,
+      rawWeightSum: round(rawWeightSum, 1),
+      effectiveN,
+      weights,
+      themeBreakdown: aggregateMap(themeMap),
+      macroFactorBreakdown: aggregateMap(factorMap),
+      currencyBreakdown: aggregateMap(ccyMap),
+      hqRegionBreakdown: aggregateMap(regionMap),
+      valuationBuckets: Object.values(valMap).map((b) => ({
+        id: b.id,
+        label: b.label,
+        weightPct: round(b.weightPct, 1),
+        count: b.symbols.length,
+        symbols: b.symbols
+      })),
+      correlationClusters,
+      topCorrelatedPairs: pairList.slice(0, 12),
+      weightedStats: {
+        avgFwdPe: fwdPeW > 0 ? round(fwdPeSum / fwdPeW, 1) : null,
+        avgOffAth: offAthW > 0 ? round(offAthSum / offAthW, 1) : null,
+        avgScore: scoreW > 0 ? round(scoreSum / scoreW, 1) : null,
+        inZoneWeightPct: round(valMap.inZone.weightPct, 1)
+      }
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 12. Today's Action Queue (Deterministic Daily Triage Ranking)
+  // -------------------------------------------------------------------------
+  function buildActionQueue(rows, todayIso) {
+    const list = Array.isArray(rows) ? rows : [];
+    const today = todayIso && /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? todayIso : new Date().toISOString().slice(0, 10);
+    const todayMs = new Date(`${today}T12:00:00Z`).getTime();
+    const out = [];
+
+    for (const r of list) {
+      let urgency = 0;
+      const reasons = [];
+
+      if (Array.isArray(r.crossings) && r.crossings.length > 0) {
+        urgency += 40;
+        reasons.push({ tag: 'Zone Crossing', tone: 'good' });
+      } else {
+        const snapZone = parseZoneText(r.initial);
+        const inSnap = Boolean(snapZone && r.price > 0 && r.price >= snapZone.low && r.price <= snapZone.high);
+        const inLive = Boolean(r.zonesInfo && r.zonesInfo.initial && r.zonesInfo.initial.inZone);
+        if (inSnap || inLive) {
+          urgency += 28;
+          reasons.push({ tag: 'In Buy Zone', tone: 'good' });
+        }
+      }
+
+      if (typeof r.distance === 'number' && r.distance <= 0) {
+        urgency += 30;
+        reasons.push({ tag: 'At/Below Target', tone: 'good' });
+      }
+
+      if (r.earningsDate && /^\d{4}-\d{2}-\d{2}$/.test(r.earningsDate) && r.earningsDate >= today) {
+        const dLeft = Math.round((new Date(`${r.earningsDate}T12:00:00Z`).getTime() - todayMs) / 86400000);
+        if (dLeft <= 14) {
+          urgency += 26;
+          reasons.push({ tag: dLeft === 0 ? 'Earnings TODAY' : `Earnings ${dLeft}d`, tone: 'warn' });
+        } else if (dLeft <= 30) {
+          urgency += 8;
+          reasons.push({ tag: `Earnings ${dLeft}d`, tone: 'neutral' });
+        }
+      }
+
+      if (r.gadInfo && r.gadInfo.passed) {
+        urgency += 20;
+        reasons.push({ tag: 'G@D Pass', tone: 'good' });
+      }
+
+      if (typeof r.dayMove === 'number' && Math.abs(r.dayMove) >= 4.0) {
+        urgency += 14;
+        reasons.push({ tag: `${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}% 1D`, tone: r.dayMove < 0 ? 'bad' : 'good' });
+      }
+
+      if (r.moveInfo && r.moveInfo.estimateSignal === 'deteriorating') {
+        urgency += 12;
+        reasons.push({ tag: 'Est Watch', tone: 'warn' });
+      }
+
+      if (urgency >= 14) {
+        const tieBreak = (typeof r.videnScore === 'number' ? r.videnScore / 10 : 5) + (r.pinned ? 5 : 0);
+        out.push({
+          symbol: r.symbol,
+          name: r.name,
+          price: r.price,
+          currency: r.currency || 'USD',
+          urgency: round(urgency + tieBreak * 0.1, 2),
+          reasons: reasons.slice(0, 2)
+        });
+      }
+    }
+
+    out.sort((a, b) => b.urgency - a.urgency || a.symbol.localeCompare(b.symbol));
+    return out;
+  }
+
   return {
-    version: 3,
+    version: 4,
     DEFAULT_SCORE_WEIGHTS,
     signedDrawdown,
     signedDrawdownPct,
@@ -1797,6 +2183,8 @@
     pickSectorBenchmark,
     computeRelativeStrengthAndRisk,
     computeCorrelationMatrix,
+    computeWatchlistExposureXray,
+    buildActionQueue,
     sma,
     emaSeries,
     wilderRsi,
