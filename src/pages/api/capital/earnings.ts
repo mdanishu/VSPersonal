@@ -36,6 +36,41 @@ function loadDefaultPublicSymbols(): string[] {
   }
 }
 
+function loadBundledEarningsFallback(symbols: string[]): EarningsCalendarResult | null {
+  try {
+    const fp = path.join(process.cwd(), 'public', 'capital', 'earnings-calendar.json');
+    const raw = JSON.parse(fs.readFileSync(fp, 'utf8')) as EarningsCalendarResult;
+    if (!raw || !Array.isArray(raw.events)) return null;
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+    const allowed = new Set(symbols.map((s) => s.toUpperCase()));
+    const events = raw.events
+      .filter((e) => e && allowed.has(String(e.symbol || '').toUpperCase()) && e.earningsDate >= todayIso)
+      .sort((a, b) =>
+        a.earningsDate !== b.earningsDate ? a.earningsDate.localeCompare(b.earningsDate) : a.symbol.localeCompare(b.symbol)
+      );
+    const bySymbol: Record<string, (typeof events)[number]> = {};
+    for (const ev of events) bySymbol[ev.symbol] = ev;
+    return {
+      generatedAt: raw.generatedAt || new Date().toISOString(),
+      windowStart: raw.windowStart || todayIso,
+      windowEnd: raw.windowEnd || todayIso,
+      daysScanned: raw.daysScanned || 45,
+      matchedCount: events.length,
+      source: raw.source || 'Nasdaq Earnings Calendar (Synced Snapshot)',
+      events,
+      bySymbol,
+      warnings: []
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -76,7 +111,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   }
 
   try {
-    const payload = await fetchUpcomingEarnings(symbols, { days });
+    let payload = await fetchUpcomingEarnings(symbols, { days });
+    if (payload.matchedCount === 0 && payload.warnings.length > 0) {
+      const fallback = loadBundledEarningsFallback(symbols);
+      if (fallback && fallback.matchedCount > 0) {
+        payload = fallback;
+      }
+    }
     if (isDefaultRequest && payload.events.length > 0) {
       cachedDefaultEarnings = { expiresAt: Date.now() + MEMORY_CACHE_MS, payload };
     }
@@ -84,6 +125,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.status(200).json(payload);
   } catch {
+    const fallback = loadBundledEarningsFallback(symbols);
+    if (fallback) {
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=14400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).json(fallback);
+    }
     return res.status(502).json({
       error: 'Public earnings calendar temporarily unavailable. Local earnings dates remain intact.'
     });

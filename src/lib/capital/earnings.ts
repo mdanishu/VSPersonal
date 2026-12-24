@@ -31,7 +31,7 @@ export interface EarningsCalendarResult {
 }
 
 const ALLOWED_HOST = 'api.nasdaq.com';
-const DEFAULT_TIMEOUT_MS = 6500;
+const DEFAULT_TIMEOUT_MS = 2800;
 const CONCURRENCY = 6;
 
 export function normalizeTimeOfDay(raw: unknown): EarningsTimeOfDay {
@@ -152,13 +152,32 @@ export async function fetchUpcomingEarnings(
 
   let nextIdx = 0;
   let failedDays = 0;
+  let succeededDays = 0;
+  let abortedUpstream = false;
+
+  // Fast reachability probe on the first weekday (avoids 30s 504 if upstream tarpits serverless IPs)
+  if (weekdays.length > 0 && !options?.fetchImpl) {
+    try {
+      const firstDt = weekdays[0];
+      nextIdx = 1;
+      const rows = await fetchNasdaqDay(firstDt, fetchImpl);
+      succeededDays += 1;
+      for (const ev of parseNasdaqCalendarRows(rows, firstDt, allowed, retrievedAt)) {
+        bySymbol[ev.symbol] = ev;
+      }
+    } catch {
+      failedDays += 1;
+      abortedUpstream = true;
+    }
+  }
 
   async function worker() {
-    while (nextIdx < weekdays.length) {
+    while (!abortedUpstream && nextIdx < weekdays.length) {
       const idx = nextIdx++;
       const dt = weekdays[idx];
       try {
         const rows = await fetchNasdaqDay(dt, fetchImpl);
+        succeededDays += 1;
         const matched = parseNasdaqCalendarRows(rows, dt, allowed, retrievedAt);
         for (const ev of matched) {
           const existing = bySymbol[ev.symbol];
@@ -168,13 +187,20 @@ export async function fetchUpcomingEarnings(
         }
       } catch {
         failedDays += 1;
+        if (succeededDays === 0 && failedDays >= 2) {
+          abortedUpstream = true;
+        }
       }
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, weekdays.length) }, () => worker()));
+  if (!abortedUpstream) {
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(0, weekdays.length - nextIdx)) }, () => worker()));
+  }
 
-  if (failedDays > 0) {
+  if (abortedUpstream) {
+    warnings.push('Live Nasdaq endpoint timed out from this server region; using synced fallback snapshot if available.');
+  } else if (failedDays > 0) {
     warnings.push(`${failedDays} of ${weekdays.length} calendar days could not be fetched from Nasdaq.`);
   }
 
