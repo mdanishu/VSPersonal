@@ -39,6 +39,36 @@
   const BENCHMARK_SYMBOLS = ['SPY', 'XLU', 'XLI', 'SMH'];
   const benchmarkCache = {};
   let businessProfilesCache = {};
+  let earningsCache = {
+    events: [],
+    bySymbol: {},
+    generatedAt: null,
+    windowStart: null,
+    windowEnd: null,
+    loading: false,
+    error: null
+  };
+
+  const STANDARD_SCORECARD_CRITERIA = [
+    'Competitive moat',
+    'Barriers to entry',
+    'Thesis alignment',
+    'Long-term growth',
+    'Revenue visibility',
+    'Balance sheet',
+    'Cash flow quality',
+    'Current valuation',
+    'Downside protection',
+    'Overall appeal'
+  ];
+
+  const PERSONAL_THESIS_SECTIONS = [
+    ['Competitive Moat', 'What makes this business hard to displace over the next 5–10 years?'],
+    ['Catalysts & Demand Drivers', 'What concrete milestones or structural tailwinds drive earnings growth?'],
+    ['Key Risks', 'What operational, balance-sheet, policy, or competitive risks could derail the thesis?'],
+    ['Opposing Thesis (Bear Case)', 'What is the strongest steel-man argument against owning this stock at today’s price?'],
+    ['Entry & Sizing Plan', 'What price zone, catalyst confirmation, or position sizing discipline applies here?']
+  ];
 
   function getBusinessProfile(sym) {
     if (!sym) return null;
@@ -50,6 +80,7 @@
   const VIEWS = {
     Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
     Businesses: [],
+    Earnings: [],
     Valuation: ['symbol', 'currency', 'marketCap', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'priceFcf', 'ps', 'ev', 'asOf'],
     'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'dividendYield', 'dilutionPct', 'asOf', 'source'],
     Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'alpha3m', 'beta', 'volAnn', 'ytdReturn', 'date'],
@@ -311,7 +342,11 @@
     'Below 200D': (r) => r.gap !== null && r.gap < 0,
     '≥25% Off ATH': (r) => r.off !== null && r.off <= -25,
     'P/E Disc ≥20%': (r) => r.discount !== null && r.discount >= 20,
-    'Deep Dives': (r) => Boolean(r.research && Array.isArray(r.research.dive) && r.research.dive.length),
+    'Deep Dives': (r) =>
+      Boolean(
+        (r.research && Array.isArray(r.research.dive) && r.research.dive.length) ||
+          (r.userEdits && Array.isArray(r.userEdits.personalDive) && r.userEdits.personalDive.length)
+      ),
     Pinned: (r) => Boolean(r.pinned)
   };
 
@@ -425,7 +460,7 @@
       },
       {
         label: '4 · Research Depth & Calendar',
-        value: `${allRows.filter((r) => r.research?.dive?.length).length} deep dives`,
+        value: `${allRows.filter((r) => (r.research?.dive?.length || r.userEdits?.personalDive?.length)).length} deep dives`,
         sub: `${allRows.filter((r) => r.research?.scenarios?.length).length} modeled · ${upcomingEarnings.length} upcoming earnings`
       }
     ];
@@ -485,31 +520,45 @@
     }
 
     const watchItems = [];
+    for (const r of upcomingEarnings.slice(0, 4)) {
+      const meta = earningsCache.bySymbol[r.symbol] || r.earningsMeta;
+      const tod = meta && meta.timeOfDay && meta.timeOfDay !== 'TBD' ? ` ${meta.timeOfDay}` : '';
+      const est = meta && meta.epsForecast ? ` · Est ${meta.epsForecast}` : '';
+      watchItems.push({ sym: r.symbol, text: `Earnings ${r.earningsDate}${tod}${est}`, isEarnings: true });
+    }
     for (const r of allRows) {
+      if (watchItems.length >= 5) break;
       if (r.splitWarning) watchItems.push({ sym: r.symbol, text: 'Split requires review' });
       else if (r.athInvalidated) watchItems.push({ sym: r.symbol, text: 'Imported ATH exceeded' });
       else if (r.researchChanges && r.researchChanges.length) watchItems.push({ sym: r.symbol, text: r.researchChanges[0].summary });
       else if (r.moveInfo.estimateSignal === 'deteriorating') watchItems.push({ sym: r.symbol, text: `Fwd P/E (${r.forward}x) > Trailing (${r.pe}x)` });
     }
-    for (const r of upcomingEarnings.slice(0, 2)) {
-      watchItems.push({ sym: r.symbol, text: `Upcoming earnings ${r.earningsDate}` });
-    }
 
     const b3 = el('div', 'vc-brief-box');
-    b3.append(el('h3', '', 'Scores, Estimates & Upcoming Earnings'));
+    const b3Head = el('div', 'vc-between');
+    b3Head.append(el('h3', '', 'Upcoming Earnings & Estimate Watch'));
+    const bCalJump = el('button', 'vc-btn vc-btn-sm', `Calendar (${upcomingEarnings.length}) →`);
+    bCalJump.type = 'button';
+    bCalJump.style.cssText = 'min-height:24px;padding:2px 8px;font-size:11px';
+    bCalJump.onclick = () => {
+      activeView = 'Earnings';
+      renderAll();
+    };
+    b3Head.append(bCalJump);
+    b3.append(b3Head);
     if (watchItems.length) {
       const ul = el('ul', 'vc-brief-list');
       for (const w of watchItems.slice(0, 4)) {
         const li = el('li');
         const btn = el('button', '', w.sym);
         btn.type = 'button';
-        btn.onclick = () => openCompanyDetail(w.sym);
+        btn.onclick = () => openCompanyDetail(w.sym, w.isEarnings ? 'business' : 'financials');
         li.append(btn, document.createTextNode(' · ' + w.text));
         ul.append(li);
       }
       b3.append(ul);
     } else {
-      b3.append(el('div', 'vc-muted', 'No score shifts, deteriorating P/E alerts, or upcoming earnings dates recorded.'));
+      b3.append(el('div', 'vc-muted', 'No score shifts, deteriorating P/E alerts, or upcoming earnings dates loaded yet.'));
     }
 
     hiBox.append(b1, b2, b3);
@@ -749,6 +798,11 @@
 
     if (activeView === 'Businesses') {
       renderBusinessesView(box, sorted);
+      return;
+    }
+
+    if (activeView === 'Earnings') {
+      renderEarningsView(box, allRows, sorted);
       return;
     }
 
@@ -1370,6 +1424,261 @@
   }
 
   // -------------------------------------------------------------------------
+  // Render: Earnings Calendar & Pre-Call Catalyst Checklist (#3)
+  // -------------------------------------------------------------------------
+  function daysUntilIso(dateIso) {
+    if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+    const todayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+    const d1 = new Date(`${todayStr}T12:00:00Z`).getTime();
+    const d2 = new Date(`${dateIso}T12:00:00Z`).getTime();
+    return Math.round((d2 - d1) / (86400 * 1000));
+  }
+
+  function renderEarningsView(box, allRows, filteredRows) {
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+
+    const activeSet = new Set(filteredRows.map((r) => r.symbol));
+    const bySym = Object.fromEntries(allRows.map((r) => [r.symbol, r]));
+    const upcoming = [];
+
+    for (const r of filteredRows) {
+      const apiEv = earningsCache.bySymbol[r.symbol] || r.earningsMeta || null;
+      const dt = r.earningsDate || (apiEv && apiEv.earningsDate) || null;
+      if (!dt || !S.isIsoDate(dt) || dt < todayIso) continue;
+      const dLeft = daysUntilIso(dt);
+      upcoming.push({
+        row: r,
+        earningsDate: dt,
+        daysLeft: dLeft,
+        timeOfDay: (apiEv && apiEv.timeOfDay) || 'TBD',
+        fiscalQuarter: (apiEv && apiEv.fiscalQuarter) || null,
+        epsForecast: (apiEv && apiEv.epsForecast) || null,
+        lastYearEps: (apiEv && apiEv.lastYearEps) || null,
+        numEstimates: (apiEv && apiEv.numEstimates) || null,
+        source: r.userEdits && r.userEdits.earningsDate ? 'Manual Entry' : (apiEv && apiEv.source) || 'Imported'
+      });
+    }
+    upcoming.sort((a, b) =>
+      a.earningsDate !== b.earningsDate ? a.earningsDate.localeCompare(b.earningsDate) : a.row.symbol.localeCompare(b.row.symbol)
+    );
+
+    const head = el('div', 'vc-biz-intro');
+    const headTop = el('div', 'vc-between');
+    const titleWrap = el('div');
+    titleWrap.append(
+      el(
+        'div',
+        'vc-biz-intro-title',
+        `Upcoming Earnings Calendar & Pre-Call Checklists (${upcoming.length} scheduled in ${currentList().name})`
+      ),
+      el(
+        'div',
+        'vc-muted',
+        earningsCache.generatedAt
+          ? `Window: ${earningsCache.windowStart} → ${earningsCache.windowEnd} · Source: Nasdaq Earnings Calendar (6h edge cache) + Manual dates. Check off each company's 3 Key Fundamental Drivers during earnings calls.`
+          : 'Live 45-day upcoming earnings calendar paired with each company’s 3 Key Fundamental Drivers as an interactive pre-call checklist.'
+      )
+    );
+    const bRefreshEarn = el(
+      'button',
+      'vc-btn vc-btn-primary vc-btn-sm',
+      earningsCache.loading ? 'Scanning Calendar...' : 'Refresh Earnings'
+    );
+    bRefreshEarn.type = 'button';
+    bRefreshEarn.disabled = earningsCache.loading;
+    bRefreshEarn.onclick = () => loadEarningsCalendar(true);
+    headTop.append(titleWrap, bRefreshEarn);
+    head.append(headTop);
+    if (earningsCache.error) {
+      head.append(el('div', 'vc-num-bad', earningsCache.error));
+    }
+    box.append(head);
+
+    if (!upcoming.length) {
+      const empty = el('div', 'vc-empty');
+      empty.append(
+        el('h3', '', earningsCache.loading ? 'Loading 45-day earnings calendar...' : 'No upcoming earnings dates matched in the current filter'),
+        el(
+          'p',
+          'vc-muted',
+          state.settings.offlineMode
+            ? 'Offline Mode is active. Switch to Online Mode to fetch live Nasdaq earnings dates, or add manual dates via Edit Notes on any stock.'
+            : 'Click "Refresh Earnings" to scan the next 45 days on Nasdaq, or switch watchlists / clear search filters.'
+        )
+      );
+      box.append(empty);
+    } else {
+      const buckets = [
+        ['Next 14 Days · Immediate Catalyst Watch', upcoming.filter((x) => x.daysLeft !== null && x.daysLeft <= 14)],
+        ['Days 15–45 · Upcoming Reporting Season', upcoming.filter((x) => x.daysLeft !== null && x.daysLeft > 14 && x.daysLeft <= 45)],
+        ['Beyond 45 Days / Custom Scheduled', upcoming.filter((x) => x.daysLeft === null || x.daysLeft > 45)]
+      ];
+
+      if (!state.settings.earningsChecklist || typeof state.settings.earningsChecklist !== 'object') {
+        state.settings.earningsChecklist = {};
+      }
+
+      for (const [bucketTitle, items] of buckets) {
+        if (!items.length) continue;
+        const sec = el('div', 'vc-earn-bucket');
+        sec.append(el('h3', 'vc-earn-bucket-title', `${bucketTitle} (${items.length})`));
+        const grid = el('div', 'vc-biz-grid');
+
+        for (const item of items) {
+          const r = item.row;
+          const bp = getBusinessProfile(r.symbol);
+          const card = el('article', 'vc-biz-card vc-earn-card');
+
+          const top = el('div', 'vc-biz-card-head');
+          const left = el('div', 'vc-biz-card-id');
+          const symRow = el('div', 'vc-mcard-sym-row');
+          symRow.append(el('span', 'vc-mcard-sym', (r.pinned ? '★ ' : '') + r.symbol));
+          if (typeof r.rank === 'number') symRow.append(el('span', 'vc-badge', `#${Math.round(r.rank)}`));
+          const countLabel = item.daysLeft === 0 ? 'TODAY' : item.daysLeft === 1 ? 'Tomorrow' : `In ${item.daysLeft}d`;
+          const todLabel = item.timeOfDay === 'BMO' ? 'Pre-Mkt' : item.timeOfDay === 'AMC' ? 'After Close' : 'TBD';
+          symRow.append(
+            el(
+              'span',
+              'vc-badge ' + (item.daysLeft !== null && item.daysLeft <= 7 ? 'vc-badge-warn' : 'vc-badge-good'),
+              `${countLabel} · ${todLabel}`
+            )
+          );
+          if (SCREENS['In Initial Zone'](r)) {
+            symRow.append(el('span', 'vc-badge vc-badge-good', 'In Buy Zone'));
+          }
+          left.append(symRow, el('div', 'vc-biz-card-sub', `${r.name}${r.theme ? ` · ${r.theme}` : ''}`));
+
+          const right = el('div', 'vc-mcard-price-col');
+          right.append(
+            el('span', 'vc-mcard-price', item.earningsDate),
+            el('span', 'vc-muted', item.fiscalQuarter ? `Qtr ${item.fiscalQuarter}` : item.source)
+          );
+          top.append(left, right);
+
+          // Consensus EPS & Current Valuation Strip
+          const stats = el('div', 'vc-prov-strip');
+          stats.style.marginTop = '0';
+          if (item.epsForecast) {
+            stats.append(el('span', 'vc-badge', `EPS Est: ${item.epsForecast}${item.numEstimates ? ` (${item.numEstimates} ests)` : ''}`));
+          }
+          if (item.lastYearEps) {
+            stats.append(el('span', 'vc-badge', `Prior Yr EPS: ${item.lastYearEps}`));
+          }
+          if (r.price != null) {
+            stats.append(el('span', 'vc-badge', `${r.currency} ${r.price.toFixed(2)}`));
+          }
+          if (r.forward != null) {
+            stats.append(el('span', 'vc-badge', `Fwd P/E ${r.forward.toFixed(1)}x`));
+          }
+          if (r.off != null) {
+            stats.append(el('span', 'vc-badge', `${r.off.toFixed(1)}% off ATH`));
+          }
+
+          // Interactive Pre-Call Catalyst Checklist (pulled from Business Profile Key Drivers)
+          const chkBox = el('div', 'vc-earn-checklist');
+          const drivers = bp && Array.isArray(bp.keyDrivers) && bp.keyDrivers.length
+            ? bp.keyDrivers
+            : ['Verify revenue & margin trajectory vs. thesis', 'Check forward guidance & estimate revisions', 'Review cash conversion, capex & capital allocation'];
+          const checkKey = `${r.symbol}:${item.earningsDate}`;
+          const savedMap = state.settings.earningsChecklist[checkKey] || {};
+          const doneCount = drivers.filter((_, i) => Boolean(savedMap[i])).length;
+
+          chkBox.append(
+            el('div', 'vc-eyebrow', `Pre-Call Catalyst Checklist (${doneCount}/${drivers.length} verified)`)
+          );
+          drivers.forEach((drv, idx) => {
+            const lbl = el('label', 'vc-earn-check-item' + (savedMap[idx] ? ' is-checked' : ''));
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = Boolean(savedMap[idx]);
+            cb.onchange = () => {
+              const nextMap = { ...(state.settings.earningsChecklist[checkKey] || {}), [idx]: cb.checked };
+              state.settings.earningsChecklist[checkKey] = nextMap;
+              S.saveState(state);
+              renderAll();
+            };
+            lbl.append(cb, el('span', '', drv));
+            chkBox.append(lbl);
+          });
+
+          const foot = el('div', 'vc-biz-card-foot');
+          foot.append(
+            el('span', 'vc-biz-thesis-snip', (bp && bp.thesisRole) || `Source: ${item.source}`),
+            (() => {
+              const acts = el('div', 'vc-biz-card-actions');
+              const bFin = el('button', 'vc-btn vc-btn-sm', 'Financials');
+              bFin.type = 'button';
+              bFin.onclick = () => openCompanyDetail(r.symbol, 'financials');
+              const bBiz = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Business & Segs');
+              bBiz.type = 'button';
+              bBiz.onclick = () => openCompanyDetail(r.symbol, 'business');
+              acts.append(bFin, bBiz);
+              return acts;
+            })()
+          );
+
+          card.append(top, stats, chkBox, foot);
+          grid.append(card);
+        }
+        sec.append(grid);
+        box.append(sec);
+      }
+    }
+
+    // Recent SEC 8-K Item 2.02 (Results of Operations / Earnings Releases) from loaded SEC EDGAR data
+    const recent8k = [];
+    for (const r of allRows) {
+      if (!activeSet.has(r.symbol)) continue;
+      if (!r.sec || !r.sec.available) continue;
+      const list = Array.isArray(r.sec.recentFilings) ? r.sec.recentFilings : [];
+      for (const f of list) {
+        if (f && f.form === '8-K' && Array.isArray(f.items) && f.items.includes('2.02') && f.url) {
+          recent8k.push({ symbol: r.symbol, name: r.name, filed: f.filed, url: f.url });
+        }
+      }
+    }
+    if (recent8k.length) {
+      recent8k.sort((a, b) => String(b.filed).localeCompare(String(a.filed)));
+      const secCard = el('div', 'vc-detail-card');
+      secCard.style.marginTop = '14px';
+      secCard.append(el('h3', '', `Recent SEC 8-K Item 2.02 Earnings Releases (${recent8k.length} loaded)`));
+      const fGrid = el('div', 'vc-filing-grid');
+      for (const f of recent8k.slice(0, 12)) {
+        const row = el('div', 'vc-filing-item');
+        const left = el('div', 'vc-row');
+        const btn = el('button', '', f.symbol);
+        btn.type = 'button';
+        btn.style.cssText = 'background:none;border:0;padding:0;color:var(--vc-accent);font-weight:700;cursor:pointer;font-size:inherit';
+        btn.onclick = () => openCompanyDetail(f.symbol, 'financials');
+        left.append(btn, el('span', 'vc-badge vc-badge-good', '8-K 2.02'), el('span', 'vc-muted', f.filed));
+        const a = el('a', '', 'Filing ↗');
+        a.href = f.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        row.append(left, a);
+        fGrid.append(row);
+      }
+      secCard.append(fGrid);
+      box.append(secCard);
+    } else if (Object.keys(bySym).length > 0) {
+      const hint = el('div', 'vc-chart-legend');
+      hint.style.marginTop = '12px';
+      hint.textContent = 'Tip: Run Data & Sync → Refresh SEC (US Filings & Forensics) to pull official SEC 8-K Item 2.02 earnings release links directly into this calendar.';
+      box.append(hint);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Dedicated Company Business & Segments Page (Inside Detail Drawer)
   // -------------------------------------------------------------------------
   function renderBusinessProfilePage(content, r, q, sym) {
@@ -1648,10 +1957,13 @@
     const bGoFin = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Open Valuation, Charts & Scenario Lab →');
     bGoFin.type = 'button';
     bGoFin.onclick = () => openCompanyDetail(sym, 'financials');
-    const bEditNotes = el('button', 'vc-btn vc-btn-sm', 'Edit Personal Notes');
+    const bScoreThesis = el('button', 'vc-btn vc-btn-sm', 'Scorecard & Thesis');
+    bScoreThesis.type = 'button';
+    bScoreThesis.onclick = () => openScorecardThesisModal(sym);
+    const bEditNotes = el('button', 'vc-btn vc-btn-sm', 'Edit Notes');
     bEditNotes.type = 'button';
     bEditNotes.onclick = () => openEditRecordModal(sym);
-    ctaRow.append(bGoFin, bEditNotes);
+    ctaRow.append(bGoFin, bScoreThesis, bEditNotes);
     drvCard.append(ctaRow);
 
     modelGrid.append(bmCard, drvCard);
@@ -2243,56 +2555,146 @@
     renderScenarioLabSection(labCard, r);
     content.append(labCard);
 
-    // 6. Imported Deep Dive & Scorecard (Clearly Labeled Imported Judgments)
-    if ((Array.isArray(q.dive) && q.dive.length) || (Array.isArray(q.scores) && q.scores.length)) {
-      const resGrid = el('div', 'vc-detail-grid');
-      addJump('Deep Dive', resGrid);
-      if (Array.isArray(q.dive) && q.dive.length) {
-        const dCard = el('div', 'vc-detail-card');
-        dCard.append(el('h3', '', `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'} (Imported Judgment)`));
-        for (const [secTitle, secBody] of q.dive) {
-          const det = el('details');
-          det.open = /overview|summary|moat|opposing|catalyst|risk|bull|bear/i.test(secTitle);
-          det.style.marginBottom = '8px';
-          const sum = el('summary', '', secTitle);
-          sum.style.fontWeight = '600';
-          sum.style.cursor = 'pointer';
-          det.append(sum, el('p', 'vc-muted', secBody));
-          dCard.append(det);
-        }
-        resGrid.append(dCard);
+    // 6. Deep Dive & 10-Criterion Scorecard (Personal Local + Imported Judgments)
+    const pDive = Array.isArray(r.userEdits?.personalDive) ? r.userEdits.personalDive.filter((x) => x && x[1]) : [];
+    const pScores = Array.isArray(r.userEdits?.personalScorecard) ? r.userEdits.personalScorecard : [];
+    const impDive = Array.isArray(q.dive) ? q.dive : [];
+    const impScores = Array.isArray(q.scores) ? q.scores : [];
+
+    const resGrid = el('div', 'vc-detail-grid');
+    addJump('Deep Dive & Score', resGrid);
+
+    // Left Card: Deep Dive & Thesis (Personal + Imported)
+    const dCard = el('div', 'vc-detail-card');
+    const dHead = el('div', 'vc-between');
+    dHead.style.marginBottom = '8px';
+    dHead.append(
+      el(
+        'h3',
+        '',
+        impDive.length
+          ? `Deep Dive & Thesis · ${q.detailDate || q.date || 'Dated Snapshot'}`
+          : 'Personal Deep Dive & Thesis Builder'
+      )
+    );
+    const bEditThesis = el(
+      'button',
+      'vc-btn vc-btn-primary vc-btn-sm',
+      pDive.length || pScores.length ? 'Edit Personal Thesis / Scorecard' : 'Build Scorecard & Thesis'
+    );
+    bEditThesis.type = 'button';
+    bEditThesis.onclick = () => openScorecardThesisModal(sym);
+    dHead.append(bEditThesis);
+    dCard.append(dHead);
+
+    if (pDive.length) {
+      dCard.append(el('div', 'vc-eyebrow', `Personal Thesis Notes · ${r.userEdits.personalThesisUpdatedAt || 'Local'} (Your Judgment)`));
+      for (const [secTitle, secBody] of pDive) {
+        const det = el('details');
+        det.open = true;
+        det.style.marginBottom = '8px';
+        const sum = el('summary', '', secTitle);
+        sum.style.fontWeight = '600';
+        sum.style.cursor = 'pointer';
+        det.append(sum, el('p', '', secBody));
+        dCard.append(det);
       }
-      if (Array.isArray(q.scores) && q.scores.length) {
-        const sCard = el('div', 'vc-detail-card');
-        sCard.append(el('h3', '', `Imported Scorecard · ${q.date || 'Snapshot'} (Imported Judgment)`));
-        if (q.scorecardSummary) {
-          const sumRow = el('div', 'vc-row');
-          sumRow.style.marginBottom = '10px';
-          if (q.scorecardSummary.average != null) {
-            sumRow.append(el('span', 'vc-badge vc-badge-good', `10-Criterion Avg: ${q.scorecardSummary.average} / 10`));
-          }
-          if (q.scorecardSummary.convictionRating != null) {
-            sumRow.append(el('span', 'vc-badge', `Master Conviction: ${q.scorecardSummary.convictionRating} / 10`));
-          }
-          sCard.append(sumRow);
-        }
-        for (const [crit, val] of q.scores) {
-          const rowDiv = el('div');
-          rowDiv.style.marginBottom = '7px';
-          const lbl = el('div', 'vc-between');
-          lbl.style.fontSize = '12.5px';
-          lbl.append(el('span', '', crit), el('strong', '', `${val} / 10`));
-          const meter = el('div', 'vc-meter-bar');
-          const fill = el('div', 'vc-meter-fill');
-          fill.style.width = `${Math.min(100, Number(val) * 10)}%`;
-          meter.append(fill);
-          rowDiv.append(lbl, meter);
-          sCard.append(rowDiv);
-        }
-        resGrid.append(sCard);
-      }
-      content.append(resGrid);
     }
+
+    if (impDive.length) {
+      const srcTag = q.detailSource || 'Imported Judgment';
+      dCard.append(el('div', 'vc-eyebrow', `${srcTag} · ${q.detailDate || q.date || 'Dated Snapshot'}`));
+      for (const [secTitle, secBody] of impDive) {
+        const det = el('details');
+        det.open = !pDive.length && /overview|summary|moat|opposing|catalyst|risk|bull|bear/i.test(secTitle);
+        det.style.marginBottom = '8px';
+        const sum = el('summary', '', secTitle);
+        sum.style.fontWeight = '600';
+        sum.style.cursor = 'pointer';
+        det.append(sum, el('p', 'vc-muted', secBody));
+        dCard.append(det);
+      }
+    } else if (!pDive.length) {
+      dCard.append(
+        el(
+          'p',
+          'vc-muted',
+          'No structured deep dive recorded for this ticker yet. Click "Build Scorecard & Thesis" to author your own Moat, Catalysts, Key Risks, Opposing Thesis, and 10-Criterion Scorecard (stored locally and included in JSON backups).'
+        )
+      );
+    }
+    resGrid.append(dCard);
+
+    // Right Card: 10-Criterion Scorecard (Personal + Imported)
+    const sCard = el('div', 'vc-detail-card');
+    const sHead = el('div', 'vc-between');
+    sHead.style.marginBottom = '8px';
+    sHead.append(el('h3', '', '10-Criterion Institutional Scorecard'));
+    const bScoreBtn = el(
+      'button',
+      'vc-btn vc-btn-sm',
+      pScores.length ? 'Edit My Scores' : impScores.length ? 'Customize / Clone' : 'Score This Business'
+    );
+    bScoreBtn.type = 'button';
+    bScoreBtn.onclick = () => openScorecardThesisModal(sym);
+    sHead.append(bScoreBtn);
+    sCard.append(sHead);
+
+    const renderScoreList = (label, list, summaryObj, isPersonal) => {
+      const box = el('div');
+      box.style.marginBottom = '12px';
+      const avg =
+        summaryObj && summaryObj.average != null
+          ? summaryObj.average
+          : list.length
+            ? Number((list.reduce((a, [, v]) => a + Number(v || 0), 0) / list.length).toFixed(1))
+            : null;
+      const sumRow = el('div', 'vc-row');
+      sumRow.style.marginBottom = '8px';
+      sumRow.append(el('span', 'vc-badge ' + (isPersonal ? 'vc-badge-good' : ''), label));
+      if (avg != null) sumRow.append(el('span', 'vc-badge vc-badge-good', `Avg: ${avg} / 10`));
+      if (summaryObj && summaryObj.convictionRating != null) {
+        sumRow.append(el('span', 'vc-badge', `Master Conviction: ${summaryObj.convictionRating} / 10`));
+      }
+      box.append(sumRow);
+      for (const [crit, val] of list) {
+        const rowDiv = el('div');
+        rowDiv.style.marginBottom = '6px';
+        const lbl = el('div', 'vc-between');
+        lbl.style.fontSize = '12.5px';
+        lbl.append(el('span', '', crit), el('strong', '', `${val} / 10`));
+        const meter = el('div', 'vc-meter-bar');
+        const fill = el('div', 'vc-meter-fill');
+        fill.style.width = `${Math.min(100, Number(val) * 10)}%`;
+        meter.append(fill);
+        rowDiv.append(lbl, meter);
+        box.append(rowDiv);
+      }
+      sCard.append(box);
+    };
+
+    if (pScores.length) {
+      renderScoreList(`Personal Scorecard (${r.userEdits.personalThesisUpdatedAt || 'Local'})`, pScores, null, true);
+    }
+    if (impScores.length) {
+      renderScoreList(
+        q.detailSource ? `${q.detailSource}` : `Imported Scorecard · ${q.date || 'Snapshot'}`,
+        impScores,
+        q.scorecardSummary,
+        false
+      );
+    }
+    if (!pScores.length && !impScores.length) {
+      sCard.append(
+        el(
+          'p',
+          'vc-muted',
+          'Rate all 10 criteria (Moat, Barriers, Thesis Alignment, Growth, Visibility, Balance Sheet, Cash Flow, Valuation, Downside Protection, Overall Appeal) on a 0–10 scale to track conviction independently of market price.'
+        )
+      );
+    }
+    resGrid.append(sCard);
+    content.append(resGrid);
 
     body.append(head, content);
     if (!dlg.open) dlg.showModal();
@@ -2943,6 +3345,132 @@
     renderAll();
   }
 
+  function expectedLatestUsCloseDate(nowMs = Date.now()) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date(nowMs));
+    const get = (t) => parts.find((p) => p.type === t)?.value || '';
+    const wd = get('weekday');
+    const mins = (Number(get('hour')) % 24) * 60 + Number(get('minute'));
+    const curIso = `${get('year')}-${get('month')}-${get('day')}`;
+    const d = new Date(`${curIso}T12:00:00Z`);
+    let stepBack = 0;
+    if (wd === 'Sat') stepBack = 1;
+    else if (wd === 'Sun') stepBack = 2;
+    else if (mins < 16 * 60 + 20) stepBack = wd === 'Mon' ? 3 : 1;
+    if (stepBack > 0) d.setUTCDate(d.getUTCDate() - stepBack);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function applySnapshotQuote(sym, q) {
+    if (!q || typeof q.price !== 'number' || !q.date) return false;
+    const prev = state.data[sym] || { symbol: sym };
+    if (prev.currency && q.currency && prev.currency !== q.currency) return false;
+
+    const next = { ...prev, symbol: sym };
+    if (prev.price && prev.date && prev.date !== q.date) {
+      next.previousSnapshot = {
+        date: prev.date,
+        price: prev.price,
+        initial: prev.research?.initial || '',
+        aggressive: prev.research?.aggressive || '',
+        liveZones: M.computeReferenceZones(prev).zones
+      };
+    }
+
+    next.price = q.price;
+    next.prevClose = q.prevClose ?? next.prevClose;
+    next.date = q.date;
+    next.currency = q.currency || next.currency || 'USD';
+    next.priceSource = q.provider || 'Post-Close Snapshot';
+    next.retrievedAt = new Date().toISOString();
+    next.isPartialSession = Boolean(q.isPartialSession);
+    if (q.low52 != null) next.low52 = q.low52;
+    if (q.high52 != null) next.high52 = q.high52;
+    if (q.ma20 != null) next.ma20 = q.ma20;
+    if (q.ma50 != null) next.ma50 = q.ma50;
+    if (q.ma100 != null) next.ma100 = q.ma100;
+    if (q.ma200 != null) next.ma200 = q.ma200;
+    if (q.rsi != null) next.rsi = q.rsi;
+    if (q.gap != null) next.gap = q.gap;
+    if (q.relVol != null) next.relVol = q.relVol;
+    if (Array.isArray(q.splits) && q.splits.length) {
+      const prevSplits = Array.isArray(prev.splits) ? prev.splits : [];
+      if (prevSplits.length && q.splits[q.splits.length - 1] !== prevSplits[prevSplits.length - 1]) {
+        next.splitWarning = `Split on ${q.splits[q.splits.length - 1]} — verify historical ATH & zones`;
+      }
+      next.splits = q.splits;
+    }
+    if (Array.isArray(q.ohlcv) && q.ohlcv.length) {
+      next.ohlcv = q.ohlcv.slice(-260);
+      S.saveHistoryEntry(sym, { ohlcv: q.ohlcv });
+    }
+    state.data[sym] = next;
+    return true;
+  }
+
+  async function syncPostCloseSnapshot(options) {
+    const opts = options || {};
+    if (state.settings.offlineMode || isRefreshing) return { ok: 0, skipped: true };
+
+    const syms = currentList().symbols || [];
+    if (!syms.length) return { ok: 0, skipped: true };
+
+    const expectedClose = expectedLatestUsCloseDate();
+    if (opts.autoOnBoot) {
+      const dates = syms
+        .map((s) => state.data[s] && state.data[s].date)
+        .filter((d) => typeof d === 'string' && S.isIsoDate(d))
+        .sort();
+      const newestLocal = dates.length ? dates[dates.length - 1] : null;
+      if (newestLocal && newestLocal >= expectedClose) {
+        return { ok: 0, skipped: true, reason: 'up-to-date' };
+      }
+    }
+
+    try {
+      const isDefaultList = syms.every((s) => Boolean(getBusinessProfile(s)) || s === 'SPCX' || s === 'ANT');
+      const url = isDefaultList
+        ? `/api/capital/snapshot${opts.force ? '?force=1' : ''}`
+        : `/api/capital/snapshot?symbols=${encodeURIComponent(syms.join(','))}${opts.force ? '&force=1' : ''}`;
+      if (!opts.silent) {
+        $('syncStatus').textContent = 'Syncing latest post-close snapshot...';
+      }
+      const res = await fetch(url, { cache: opts.force ? 'no-store' : 'default' });
+      if (!res.ok) return { ok: 0, failed: true };
+      const payload = await res.json();
+      const quotes = payload && payload.quotes ? payload.quotes : {};
+      let updated = 0;
+      const missing = [];
+      for (const s of syms) {
+        if (quotes[s]) {
+          if (applySnapshotQuote(s, quotes[s])) updated += 1;
+        } else if (s !== 'SPCX' && s !== 'ANT') {
+          missing.push(s);
+        }
+      }
+      if (updated > 0) {
+        S.saveState(state);
+        const dtLabel = payload.latestMarketDate || expectedClose;
+        $('syncStatus').textContent = `Post-close synced (${dtLabel}) · ${updated}/${syms.length} updated.`;
+        if (!opts.silent) {
+          setStatus(`Synced latest completed close (${dtLabel}) for ${updated} symbols.`);
+        }
+        renderAll();
+      }
+      return { ok: updated, missing, latestMarketDate: payload.latestMarketDate || null };
+    } catch {
+      return { ok: 0, failed: true };
+    }
+  }
+
   async function refreshActiveList() {
     if (isRefreshing) return;
     if (state.settings.offlineMode) {
@@ -2956,35 +3484,44 @@
     }
     isRefreshing = true;
     $('refreshBtn').disabled = true;
-    let ok = 0;
-    let fail = 0;
-    let idx = 0;
-    const concurrency = 3;
 
-    async function worker() {
-      while (idx < syms.length) {
-        const s = syms[idx++];
-        $('syncStatus').textContent = `Refreshing ${ok + fail + 1}/${syms.length}...`;
-        try {
-          await refreshSingleSymbol(s, '2y');
-          ok += 1;
-        } catch {
-          fail += 1;
+    // Fast path: edge-cached batch post-close snapshot endpoint
+    $('syncStatus').textContent = `Fetching batch daily close snapshot (${syms.length} symbols)...`;
+    const batch = await syncPostCloseSnapshot({ force: false, silent: true });
+    let ok = batch.ok || 0;
+    let fail = 0;
+    const remaining = Array.isArray(batch.missing) && batch.ok > 0 ? batch.missing : batch.ok > 0 ? [] : syms;
+
+    if (remaining.length) {
+      let idx = 0;
+      const concurrency = 3;
+      async function worker() {
+        while (idx < remaining.length) {
+          const s = remaining[idx++];
+          $('syncStatus').textContent = `Refreshing ${ok + fail + 1}/${syms.length}...`;
+          try {
+            await refreshSingleSymbol(s, '2y');
+            ok += 1;
+          } catch {
+            fail += 1;
+          }
         }
       }
+      await Promise.all(Array.from({ length: Math.min(concurrency, remaining.length) }, worker));
     }
 
-    await Promise.all(Array.from({ length: Math.min(concurrency, syms.length) }, worker));
     isRefreshing = false;
     $('refreshBtn').disabled = false;
     const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    $('syncStatus').textContent = `Last refresh ${stamp} · ${ok} updated, ${fail} preserved on error.`;
+    $('syncStatus').textContent =
+      `Last refresh ${stamp}${batch.latestMarketDate ? ` (close ${batch.latestMarketDate})` : ''} · ${ok} updated` +
+      (fail ? `, ${fail} preserved on error.` : '.');
     setStatus(`Price refresh complete: ${ok} updated, ${fail} failed (previous snapshots preserved).`);
     renderAll();
   }
 
   // -------------------------------------------------------------------------
-  // Modals: Merge Preview, Add Tickers, Edit Record, Score Weights, Columns, Alerts
+  // Modals: Merge Preview, Add Tickers, Edit Record, Scorecard Builder, Alerts
   // -------------------------------------------------------------------------
   function openModal(title, builderFn) {
     $('modalTitle').textContent = title;
@@ -2992,6 +3529,149 @@
     body.replaceChildren();
     builderFn(body, () => $('modalDialog').close());
     $('modalDialog').showModal();
+  }
+
+  function openScorecardThesisModal(sym) {
+    const rec = state.data[sym] || { symbol: sym };
+    const r = buildRow(sym);
+    const q = r.research || {};
+    const existingScores = Array.isArray(rec.userEdits?.personalScorecard)
+      ? Object.fromEntries(rec.userEdits.personalScorecard)
+      : {};
+    const importedScores = Array.isArray(q.scores) ? Object.fromEntries(q.scores) : {};
+    const existingDive = Array.isArray(rec.userEdits?.personalDive)
+      ? Object.fromEntries(rec.userEdits.personalDive)
+      : {};
+
+    openModal(`10-Criterion Scorecard & Thesis · ${sym}`, (body, close) => {
+      body.append(
+        el(
+          'p',
+          'vc-muted',
+          'Stored locally under your personal edits (separate from imported research, preserved across price refreshes and JSON backups).'
+        )
+      );
+
+      const avgBadge = el('span', 'vc-badge vc-badge-good', 'Personal Avg: — / 10');
+      const topRow = el('div', 'vc-between');
+      topRow.style.marginBottom = '10px';
+      topRow.append(el('strong', '', '10-Criterion Conviction Scorecard (0–10)'), avgBadge);
+
+      const scoreInputs = {};
+      const recomputeAvg = () => {
+        const vals = Object.values(scoreInputs)
+          .map((inp) => Number(inp.value))
+          .filter((v) => Number.isFinite(v) && v >= 0 && v <= 10);
+        avgBadge.textContent = vals.length
+          ? `Personal Avg: ${(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1)} / 10`
+          : 'Personal Avg: — / 10';
+      };
+
+      if (Object.keys(importedScores).length) {
+        const bClone = el('button', 'vc-btn vc-btn-sm', 'Pre-fill from Imported Scorecard');
+        bClone.type = 'button';
+        bClone.style.marginBottom = '10px';
+        bClone.onclick = () => {
+          for (const crit of STANDARD_SCORECARD_CRITERIA) {
+            if (importedScores[crit] != null && scoreInputs[crit]) {
+              scoreInputs[crit].value = String(importedScores[crit]);
+            }
+          }
+          recomputeAvg();
+        };
+        body.append(bClone);
+      }
+
+      body.append(topRow);
+      const grid = el('div', 'vc-form-grid');
+      for (const crit of STANDARD_SCORECARD_CRITERIA) {
+        const f = el('label', 'vc-field', crit);
+        const inp = el('input', 'vc-input');
+        inp.type = 'number';
+        inp.min = '0';
+        inp.max = '10';
+        inp.step = '0.5';
+        const initVal = existingScores[crit] != null ? existingScores[crit] : importedScores[crit] != null ? importedScores[crit] : '';
+        inp.value = initVal !== '' ? String(initVal) : '';
+        inp.placeholder = '0–10';
+        inp.oninput = recomputeAvg;
+        f.append(inp);
+        grid.append(f);
+        scoreInputs[crit] = inp;
+      }
+      recomputeAvg();
+      body.append(grid);
+
+      body.append(el('h3', '', 'Structured Personal Thesis & Deep Dive Notes'));
+      const diveInputs = {};
+      for (const [secTitle, placeholder] of PERSONAL_THESIS_SECTIONS) {
+        const f = el('label', 'vc-field', secTitle);
+        f.style.marginBottom = '8px';
+        const ta = el('textarea', 'vc-input');
+        ta.rows = 2;
+        ta.placeholder = placeholder;
+        ta.value = existingDive[secTitle] || '';
+        f.append(ta);
+        body.append(f);
+        diveInputs[secTitle] = ta;
+      }
+
+      const acts = el('div', 'vc-row');
+      acts.style.marginTop = '12px';
+      const bSave = el('button', 'vc-btn vc-btn-primary', 'Save Scorecard & Thesis');
+      bSave.type = 'button';
+      bSave.onclick = () => {
+        pushUndo(`Update scorecard & thesis for ${sym}`);
+        const cur = state.data[sym] || { symbol: sym };
+        const scoredPairs = [];
+        for (const crit of STANDARD_SCORECARD_CRITERIA) {
+          const raw = scoreInputs[crit].value.trim();
+          if (raw === '') continue;
+          const n = Math.max(0, Math.min(10, Number(raw)));
+          if (Number.isFinite(n)) scoredPairs.push([crit, Number(n.toFixed(1))]);
+        }
+        const divePairs = [];
+        for (const [secTitle] of PERSONAL_THESIS_SECTIONS) {
+          const txt = diveInputs[secTitle].value.trim();
+          if (txt) divePairs.push([secTitle, txt]);
+        }
+        const todayIso = new Date().toISOString().slice(0, 10);
+        cur.userEdits = {
+          ...(cur.userEdits || {}),
+          personalScorecard: scoredPairs.length ? scoredPairs : undefined,
+          personalDive: divePairs.length ? divePairs : undefined,
+          personalThesisUpdatedAt: todayIso
+        };
+        if (scoredPairs.length) {
+          const avg = Number((scoredPairs.reduce((a, [, v]) => a + v, 0) / scoredPairs.length).toFixed(1));
+          cur.conviction = avg;
+          cur.userEdits.conviction = avg;
+        }
+        state.data[sym] = cur;
+        close();
+        persist(`Saved personal scorecard & thesis for ${sym}.`);
+        if (activeDetailSymbol === sym) openCompanyDetail(sym, activeDetailTab);
+      };
+
+      const bClear = el('button', 'vc-btn vc-btn-danger', 'Clear Personal Overrides');
+      bClear.type = 'button';
+      bClear.onclick = () => {
+        pushUndo(`Clear personal scorecard for ${sym}`);
+        const cur = state.data[sym] || { symbol: sym };
+        if (cur.userEdits) {
+          delete cur.userEdits.personalScorecard;
+          delete cur.userEdits.personalDive;
+          delete cur.userEdits.personalThesisUpdatedAt;
+        }
+        state.data[sym] = cur;
+        close();
+        persist(`Cleared personal scorecard & thesis overrides for ${sym}.`);
+        if (activeDetailSymbol === sym) openCompanyDetail(sym, activeDetailTab);
+      };
+
+      acts.append(bSave, bClear);
+      body.append(acts);
+    });
   }
 
   function openMergePreviewModal(incomingObj, filename) {
@@ -3306,7 +3986,7 @@
 
   async function loadBusinessProfiles() {
     try {
-      const res = await fetch('/capital/business-profiles.json?v=20261224a', { cache: 'no-cache' });
+      const res = await fetch('/capital/business-profiles.json?v=20261224b', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !payload.profiles || typeof payload.profiles !== 'object') return false;
@@ -3317,7 +3997,7 @@
         if (key) next[key] = v;
       }
       businessProfilesCache = next;
-      if (activeView === 'Businesses') renderAll();
+      if (activeView === 'Businesses' || activeView === 'Earnings') renderAll();
       if (activeDetailSymbol && $('detailDialog') && $('detailDialog').open) {
         openCompanyDetail(activeDetailSymbol, activeDetailTab);
       }
@@ -3327,17 +4007,65 @@
     }
   }
 
+  async function loadEarningsCalendar(force) {
+    if (state.settings.offlineMode) return false;
+    if (earningsCache.loading) return false;
+    earningsCache.loading = true;
+    earningsCache.error = null;
+    if (activeView === 'Earnings') renderAll();
+    try {
+      const res = await fetch(`/api/capital/earnings${force ? '?force=1' : ''}`, {
+        cache: force ? 'no-store' : 'default'
+      });
+      if (!res.ok) {
+        earningsCache.error = 'Earnings calendar provider temporarily unavailable.';
+        return false;
+      }
+      const payload = await res.json();
+      earningsCache = {
+        events: Array.isArray(payload.events) ? payload.events : [],
+        bySymbol: payload.bySymbol || {},
+        generatedAt: payload.generatedAt || new Date().toISOString(),
+        windowStart: payload.windowStart || null,
+        windowEnd: payload.windowEnd || null,
+        loading: false,
+        error: null
+      };
+      // Hydrate earningsDate on records where user has NOT manually set a custom earningsDate
+      let hydrated = 0;
+      for (const ev of earningsCache.events) {
+        const rec = state.data[ev.symbol];
+        if (!rec) continue;
+        rec.earningsMeta = ev;
+        if (!(rec.userEdits && rec.userEdits.earningsDate)) {
+          rec.earningsDate = ev.earningsDate;
+          hydrated += 1;
+        }
+      }
+      if (hydrated > 0) S.saveState(state);
+      renderAll();
+      return true;
+    } catch {
+      earningsCache.error = 'Could not reach /api/capital/earnings.';
+      return false;
+    } finally {
+      earningsCache.loading = false;
+      if (activeView === 'Earnings') renderAll();
+    }
+  }
+
   async function loadPublishedResearch(forceReload) {
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261224a', { cache: 'no-cache' });
+      const res = await fetch('/capital/research-data.json?v=20261224b', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
 
+      const researchVersion = `${payload.marketDate || 'loaded'}::${payload.top20EnrichedAt || 'v1'}`;
       const hasResearchList = state.lists.some((l) => l.name === 'Research Watchlist' && l.symbols.length > 0);
-      if (!forceReload && state.builtInResearchDate === payload.marketDate && hasResearchList) {
+      if (!forceReload && state.builtInResearchDate === researchVersion && hasResearchList) {
         return false;
       }
 
@@ -3346,7 +4074,7 @@
       const prevWasEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       const applied = S.applyImportMerge(state, payload, { overwriteUserEdits: false });
       state = applied.state;
-      state.builtInResearchDate = payload.marketDate || 'loaded';
+      state.builtInResearchDate = researchVersion;
 
       // Switch to Research Watchlist on initial load, empty list, synthetic demo, or explicit reload
       const resIdx = state.lists.findIndex((l) => l.name === 'Research Watchlist');
@@ -3362,7 +4090,7 @@
       }
 
       persist(
-        `Loaded Viden Capital research watchlist (${payload.records.length} stocks · market close ${payload.marketDate || 'latest'}).`
+        `Loaded Viden Capital research watchlist (${payload.records.length} stocks · Top 20 deep dives included).`
       );
       return true;
     } catch {
@@ -3753,6 +4481,10 @@
   loadBusinessProfiles();
   loadPublishedResearch(false).finally(() => {
     hydrateBenchmarksFromIdb();
+    if (!state.settings.offlineMode) {
+      syncPostCloseSnapshot({ autoOnBoot: true, silent: true });
+      loadEarningsCalendar(false);
+    }
   });
   if (boot.migratedFromV1) {
     setStatus(`Migrated viden.capital.v1 safely (backup stored at ${boot.backupKey}).`);

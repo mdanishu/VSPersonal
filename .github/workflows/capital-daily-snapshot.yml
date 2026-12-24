@@ -1,0 +1,30 @@
+name: Viden Capital Weekday Post-Close Edge Cache Warm
+
+# Runs weekdays after U.S. market close to warm the edge-cached daily close
+# snapshot and 45-day upcoming earnings calendar on videnstrategy.com.
+# Zero repository commits, zero deployment loops, minimal read-only permissions.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 21:45 UTC (~4:45 PM EST / 5:45 PM EDT) Mon–Fri
+    - cron: '45 21 * * 1-5'
+    # Second pass at 22:45 UTC to cover Daylight Saving Time transitions cleanly
+    - cron: '45 22 * * 1-5'
+
+permissions:
+  contents: read
+
+jobs:
+  warm-capital-edge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Warm post-close daily quote snapshot
+        run: |
+          curl -fsS --max-time 55 "https://www.videnstrategy.com/api/capital/snapshot" | \
+            node -e "const j=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log('Snapshot:', j.latestMarketDate, j.refreshedCount + '/' + j.requestedCount, 'failed:', j.failedCount);"
+
+      - name: Warm 45-day earnings calendar
+        run: |
+          curl -fsS --max-time 45 "https://www.videnstrategy.com/api/capital/earnings" | \
+            node -e "const j=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log('Earnings:', j.windowStart, 'to', j.windowEnd, 'matched:', j.matchedCount);"
