@@ -1686,6 +1686,46 @@ dialog::backdrop {
   margin-bottom: 6px;
 }
 
+/* Earnings Calendar & Pre-Call Catalyst Checklists */
+.vc-earn-bucket {
+  margin-bottom: 16px;
+}
+.vc-earn-bucket-title {
+  font: 700 14px var(--vc-font-serif);
+  color: var(--vc-ink);
+  margin: 4px 0 8px;
+}
+.vc-earn-card {
+  cursor: default;
+}
+.vc-earn-checklist {
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vc-earn-check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.2px;
+  line-height: 1.42;
+  color: var(--vc-ink);
+  cursor: pointer;
+}
+.vc-earn-check-item input[type='checkbox'] {
+  margin-top: 2px;
+  accent-color: var(--vc-accent);
+  flex-shrink: 0;
+}
+.vc-earn-check-item.is-checked span {
+  text-decoration: line-through;
+  color: var(--vc-muted);
+}
+
 /* Company Detail Drawer Mode Switcher Tabs (Business & Segs | Financials & Lab) */
 .vc-detail-price-line {
   font-size: 13px;

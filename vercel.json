@@ -1,0 +1,10 @@
+{
+  "functions": {
+    "src/pages/api/capital/snapshot.ts": {
+      "maxDuration": 30
+    },
+    "src/pages/api/capital/earnings.ts": {
+      "maxDuration": 30
+    }
+  }
+}
