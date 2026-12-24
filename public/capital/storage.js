@@ -724,6 +724,27 @@
         ? mergedEdits.customScenarios
         : inEdits.customScenarios;
     }
+    if (Array.isArray(inEdits.personalScorecard) && inEdits.personalScorecard.length) {
+      mergedEdits.personalScorecard = preserveUserEdits && mergedEdits.personalScorecard?.length
+        ? mergedEdits.personalScorecard
+        : inEdits.personalScorecard;
+    }
+    if (Array.isArray(inEdits.personalDive) && inEdits.personalDive.length) {
+      mergedEdits.personalDive = preserveUserEdits && mergedEdits.personalDive?.length
+        ? mergedEdits.personalDive
+        : inEdits.personalDive;
+    }
+    if (typeof inEdits.personalThesisUpdatedAt === 'string' && (!preserveUserEdits || !mergedEdits.personalThesisUpdatedAt)) {
+      mergedEdits.personalThesisUpdatedAt = inEdits.personalThesisUpdatedAt;
+    }
+    if (Array.isArray(inEdits.journal) && inEdits.journal.length) {
+      const existingJ = Array.isArray(mergedEdits.journal) ? mergedEdits.journal : [];
+      const byId = new Map();
+      for (const item of [...existingJ, ...inEdits.journal]) {
+        if (item && item.id) byId.set(item.id, item);
+      }
+      mergedEdits.journal = Array.from(byId.values()).sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
+    }
 
     next.userEdits = mergedEdits;
     // Sync legacy convenience mirrors
@@ -734,6 +755,7 @@
     next.personalConviction = mergedEdits.personalConviction;
     if (mergedEdits.earningsDate) next.earningsDate = mergedEdits.earningsDate;
     next.customScenarios = mergedEdits.customScenarios || [];
+    next.journal = mergedEdits.journal || [];
 
     return {
       symbol: id,
@@ -1615,9 +1637,333 @@ ${detailsHtml}
     };
   }
 
+  // -------------------------------------------------------------------------
+  // 10. Zero-Login AES-256-GCM Passphrase-Encrypted Personal Sync
+  //     Extracts ONLY personal edits (lists, notes, targets, scorecards,
+  //     journal entries, checklists, custom scenarios, portfolio weights)
+  //     into a compact portable encrypted code (`VIDEN-SYNC-V1:...`).
+  // -------------------------------------------------------------------------
+  const SYNC_CODE_PREFIX = 'VIDEN-SYNC-V1:';
+
+  function extractPersonalSyncDelta(state) {
+    const editsBySymbol = {};
+    let noteCount = 0;
+    let targetCount = 0;
+    let scorecardCount = 0;
+    let journalCount = 0;
+    let scenarioCount = 0;
+
+    for (const [sym, rec] of Object.entries((state && state.data) || {})) {
+      if (!rec || typeof rec !== 'object') continue;
+      const ue = rec.userEdits && typeof rec.userEdits === 'object' ? rec.userEdits : {};
+      const entry = {};
+      if (ue.target != null) { entry.target = ue.target; targetCount += 1; }
+      else if (rec.target != null) { entry.target = rec.target; targetCount += 1; }
+      if (ue.note || rec.note) { entry.note = ue.note || rec.note; noteCount += 1; }
+      if (ue.pinned || rec.pinned) entry.pinned = true;
+      if (Array.isArray(ue.tags) && ue.tags.length) entry.tags = ue.tags.slice();
+      if (ue.personalConviction != null) entry.personalConviction = ue.personalConviction;
+      else if (ue.conviction != null) entry.personalConviction = ue.conviction;
+      if (ue.earningsDate) entry.earningsDate = ue.earningsDate;
+      if (Array.isArray(ue.customScenarios) && ue.customScenarios.length) {
+        entry.customScenarios = ue.customScenarios;
+        scenarioCount += ue.customScenarios.length;
+      }
+      if (Array.isArray(ue.personalScorecard) && ue.personalScorecard.length) {
+        entry.personalScorecard = ue.personalScorecard;
+        scorecardCount += 1;
+      }
+      if (Array.isArray(ue.personalDive) && ue.personalDive.length) {
+        entry.personalDive = ue.personalDive;
+      }
+      if (ue.personalThesisUpdatedAt) entry.personalThesisUpdatedAt = ue.personalThesisUpdatedAt;
+      const jList = Array.isArray(ue.journal) ? ue.journal : Array.isArray(rec.journal) ? rec.journal : [];
+      if (jList.length) {
+        entry.journal = jList;
+        journalCount += jList.length;
+      }
+      if (Object.keys(entry).length > 0) {
+        editsBySymbol[sym] = entry;
+      }
+    }
+
+    const s = (state && state.settings) || {};
+    const checklistCount = Object.values(s.earningsChecklist || {}).reduce(
+      (sum, m) => sum + Object.values(m || {}).filter(Boolean).length,
+      0
+    );
+    const weightCount = Object.values(s.portfolioWeights || {}).filter((v) => Number(v) > 0).length;
+
+    return {
+      syncSchema: 1,
+      exportedAt: new Date().toISOString(),
+      lists: Array.isArray(state && state.lists) ? state.lists : [],
+      activeListIndex: typeof state?.activeListIndex === 'number' ? state.activeListIndex : 0,
+      savedViews: Array.isArray(state && state.savedViews) ? state.savedViews : [],
+      customColumns: (state && state.customColumns) || {},
+      settings: {
+        darkMode: Boolean(s.darkMode),
+        offlineMode: Boolean(s.offlineMode),
+        autoRefreshWeekday: Boolean(s.autoRefreshWeekday),
+        compactMobileCards: s.compactMobileCards !== false,
+        scoreWeights: s.scoreWeights || { ...DEFAULT_SETTINGS.scoreWeights },
+        earningsChecklist: s.earningsChecklist || {},
+        portfolioWeights: s.portfolioWeights || {}
+      },
+      editsBySymbol,
+      stats: {
+        lists: Array.isArray(state && state.lists) ? state.lists.length : 0,
+        symbolsWithEdits: Object.keys(editsBySymbol).length,
+        notes: noteCount,
+        targets: targetCount,
+        scorecards: scorecardCount,
+        journalEntries: journalCount,
+        customScenarios: scenarioCount,
+        checklistItems: checklistCount,
+        portfolioWeights: weightCount
+      }
+    };
+  }
+
+  function mergePersonalSyncDelta(currentState, delta) {
+    if (!delta || delta.syncSchema !== 1 || typeof delta.editsBySymbol !== 'object') {
+      throw new Error('Invalid Viden Capital sync payload.');
+    }
+    const next = JSON.parse(JSON.stringify(currentState || defaultState()));
+
+    // Merge custom watchlists (preserve built-in lists, add/update custom lists by name)
+    if (Array.isArray(delta.lists) && delta.lists.length) {
+      const byName = new Map(next.lists.map((l) => [l.name, l]));
+      for (const inc of delta.lists) {
+        if (!inc || !inc.name || !Array.isArray(inc.symbols)) continue;
+        if (byName.has(inc.name)) {
+          const targetList = byName.get(inc.name);
+          const mergedSyms = Array.from(new Set([...(targetList.symbols || []), ...inc.symbols]));
+          targetList.symbols = mergedSyms;
+        } else {
+          next.lists.push({ id: inc.id || 'list-' + Date.now(), name: inc.name, symbols: inc.symbols.slice() });
+        }
+      }
+    }
+
+    // Merge saved views & custom columns
+    if (Array.isArray(delta.savedViews) && delta.savedViews.length) {
+      const seen = new Set((next.savedViews || []).map((v) => v.name));
+      for (const sv of delta.savedViews) {
+        if (sv && sv.name && !seen.has(sv.name)) {
+          next.savedViews.push(sv);
+          seen.add(sv.name);
+        }
+      }
+    }
+    if (delta.customColumns && typeof delta.customColumns === 'object') {
+      next.customColumns = { ...(next.customColumns || {}), ...delta.customColumns };
+    }
+
+    // Merge settings (weights, checklists, score weights)
+    if (delta.settings && typeof delta.settings === 'object') {
+      next.settings = {
+        ...next.settings,
+        scoreWeights: delta.settings.scoreWeights || next.settings.scoreWeights,
+        earningsChecklist: {
+          ...(next.settings.earningsChecklist || {}),
+          ...(delta.settings.earningsChecklist || {})
+        },
+        portfolioWeights: {
+          ...(next.settings.portfolioWeights || {}),
+          ...(delta.settings.portfolioWeights || {})
+        }
+      };
+    }
+
+    // Merge per-symbol personal edits without overwriting live market prices/OHLCV/SEC
+    let mergedSymbols = 0;
+    for (const [sym, inEdits] of Object.entries(delta.editsBySymbol || {})) {
+      if (!inEdits || typeof inEdits !== 'object') continue;
+      const existing = next.data[sym] || { symbol: sym };
+      const curEdits = { ...(existing.userEdits || {}) };
+
+      if (inEdits.target != null) { curEdits.target = inEdits.target; existing.target = inEdits.target; }
+      if (inEdits.note) { curEdits.note = inEdits.note; existing.note = inEdits.note; }
+      if (typeof inEdits.pinned === 'boolean') { curEdits.pinned = inEdits.pinned; existing.pinned = inEdits.pinned; }
+      if (Array.isArray(inEdits.tags) && inEdits.tags.length) {
+        curEdits.tags = Array.from(new Set([...(curEdits.tags || []), ...inEdits.tags]));
+        existing.tags = curEdits.tags;
+      }
+      if (inEdits.personalConviction != null) {
+        curEdits.personalConviction = inEdits.personalConviction;
+        existing.personalConviction = inEdits.personalConviction;
+        existing.conviction = inEdits.personalConviction;
+      }
+      if (inEdits.earningsDate) {
+        curEdits.earningsDate = inEdits.earningsDate;
+        existing.earningsDate = inEdits.earningsDate;
+      }
+      if (Array.isArray(inEdits.customScenarios) && inEdits.customScenarios.length) {
+        const byName = new Map((curEdits.customScenarios || []).map((s) => [s.name, s]));
+        for (const sc of inEdits.customScenarios) {
+          if (sc && sc.name) byName.set(sc.name, sc);
+        }
+        curEdits.customScenarios = Array.from(byName.values());
+        existing.customScenarios = curEdits.customScenarios;
+      }
+      if (Array.isArray(inEdits.personalScorecard) && inEdits.personalScorecard.length) {
+        curEdits.personalScorecard = inEdits.personalScorecard;
+      }
+      if (Array.isArray(inEdits.personalDive) && inEdits.personalDive.length) {
+        curEdits.personalDive = inEdits.personalDive;
+      }
+      if (inEdits.personalThesisUpdatedAt) {
+        curEdits.personalThesisUpdatedAt = inEdits.personalThesisUpdatedAt;
+      }
+      if (Array.isArray(inEdits.journal) && inEdits.journal.length) {
+        const byId = new Map();
+        for (const item of [...(curEdits.journal || []), ...inEdits.journal]) {
+          if (item && item.id) byId.set(item.id, item);
+        }
+        curEdits.journal = Array.from(byId.values()).sort((a, b) =>
+          String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || ''))
+        );
+        existing.journal = curEdits.journal;
+      }
+
+      existing.userEdits = curEdits;
+      next.data[sym] = existing;
+      mergedSymbols += 1;
+    }
+
+    return { state: next, mergedSymbols, stats: delta.stats || {} };
+  }
+
+  function bytesToBase64(bytes) {
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(bytes).toString('base64');
+    }
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function base64ToBytes(b64) {
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(b64, 'base64'));
+    }
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function maybeCompressBytes(rawBytes) {
+    if (typeof CompressionStream === 'function') {
+      try {
+        const cs = new CompressionStream('gzip');
+        const writer = cs.writable.getWriter();
+        writer.write(rawBytes);
+        writer.close();
+        const buf = await new Response(cs.readable).arrayBuffer();
+        return { flags: 1, bytes: new Uint8Array(buf) };
+      } catch {
+        // fallback to uncompressed
+      }
+    }
+    return { flags: 0, bytes: rawBytes };
+  }
+
+  async function maybeDecompressBytes(flags, payloadBytes) {
+    if (flags === 1) {
+      if (typeof DecompressionStream !== 'function') {
+        throw new Error('This browser cannot decompress gzip sync payloads.');
+      }
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      writer.write(payloadBytes);
+      writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      return new Uint8Array(buf);
+    }
+    return payloadBytes;
+  }
+
+  async function deriveAesGcmKey(passphrase, salt) {
+    const subtle = globalThis.crypto && globalThis.crypto.subtle;
+    if (!subtle) throw new Error('Web Crypto AES-GCM requires HTTPS or localhost.');
+    const enc = new TextEncoder();
+    const keyMat = await subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+    return subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 210000, hash: 'SHA-256' },
+      keyMat,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  async function encryptSyncDelta(delta, passphrase) {
+    const pass = String(passphrase || '');
+    if (pass.length < 6) {
+      throw new Error('Choose a passphrase of at least 6 characters.');
+    }
+    const subtle = globalThis.crypto && globalThis.crypto.subtle;
+    if (!subtle) throw new Error('Web Crypto AES-GCM is unavailable in this context.');
+
+    const rawBytes = new TextEncoder().encode(JSON.stringify(delta));
+    const { flags, bytes: plainBytes } = await maybeCompressBytes(rawBytes);
+    const salt = new Uint8Array(16);
+    const iv = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(salt);
+    globalThis.crypto.getRandomValues(iv);
+
+    const key = await deriveAesGcmKey(pass, salt);
+    const cipherBuf = await subtle.encrypt({ name: 'AES-GCM', iv }, key, plainBytes);
+    const cipherBytes = new Uint8Array(cipherBuf);
+
+    // Binary envelope: [1 byte flags][16 bytes salt][12 bytes iv][ciphertext + 16-byte GCM tag]
+    const packed = new Uint8Array(1 + 16 + 12 + cipherBytes.length);
+    packed[0] = flags;
+    packed.set(salt, 1);
+    packed.set(iv, 17);
+    packed.set(cipherBytes, 29);
+    return SYNC_CODE_PREFIX + bytesToBase64(packed);
+  }
+
+  async function decryptSyncDelta(syncCode, passphrase) {
+    const pass = String(passphrase || '');
+    if (!pass) throw new Error('Enter your passphrase to decrypt.');
+    const trimmed = String(syncCode || '').trim().replace(/\s+/g, '');
+    if (!trimmed.startsWith(SYNC_CODE_PREFIX)) {
+      throw new Error('Invalid sync code format (expected VIDEN-SYNC-V1:...).');
+    }
+    const packed = base64ToBytes(trimmed.slice(SYNC_CODE_PREFIX.length));
+    if (packed.length < 46) {
+      throw new Error('Sync code is truncated or corrupted.');
+    }
+    const flags = packed[0];
+    const salt = packed.slice(1, 17);
+    const iv = packed.slice(17, 29);
+    const cipherBytes = packed.slice(29);
+
+    const subtle = globalThis.crypto && globalThis.crypto.subtle;
+    const key = await deriveAesGcmKey(pass, salt);
+    let plainBuf;
+    try {
+      plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv }, key, cipherBytes);
+    } catch {
+      throw new Error('Wrong passphrase or corrupted sync code.');
+    }
+    const uncompressed = await maybeDecompressBytes(flags, new Uint8Array(plainBuf));
+    const jsonText = new TextDecoder().decode(uncompressed);
+    const parsed = JSON.parse(jsonText);
+    if (!parsed || parsed.syncSchema !== 1) {
+      throw new Error('Unsupported sync payload schema.');
+    }
+    return parsed;
+  }
+
   return {
     V1_KEY,
     V2_KEY,
+    SYNC_CODE_PREFIX,
     DEFAULT_SETTINGS,
     defaultState,
     normalizeSymbol,
@@ -1635,6 +1981,10 @@ ${detailsHtml}
     applyImportMerge,
     buildOfflineHtmlExport,
     buildSyntheticBenchmarkOhlcv,
-    buildSyntheticDemoPayload
+    buildSyntheticDemoPayload,
+    extractPersonalSyncDelta,
+    mergePersonalSyncDelta,
+    encryptSyncDelta,
+    decryptSyncDelta
   };
 });

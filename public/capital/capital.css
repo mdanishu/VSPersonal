@@ -1726,6 +1726,144 @@ dialog::backdrop {
   color: var(--vc-muted);
 }
 
+/* Today's Action Queue Strip */
+.vc-action-queue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  margin-top: 8px;
+  padding-bottom: 2px;
+}
+.vc-action-queue:empty {
+  display: none;
+}
+.vc-action-queue::-webkit-scrollbar {
+  display: none;
+}
+.vc-aq-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--vc-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.vc-aq-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  color: var(--vc-ink);
+  font: 600 12px var(--vc-font-sans);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.vc-aq-pill:hover {
+  border-color: var(--vc-accent);
+}
+
+/* Watchlist Exposure X-Ray Bars & Correlation Clusters */
+.vc-xray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 8px;
+}
+.vc-xray-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vc-xray-lbl {
+  font-weight: 600;
+  color: var(--vc-ink);
+}
+.vc-xray-fill-teal {
+  background: var(--vc-accent);
+}
+.vc-xray-fill-navy {
+  background: var(--vc-navy-soft);
+}
+.vc-xray-fill-gold {
+  background: var(--vc-gold);
+}
+.vc-xray-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-top: 2px;
+}
+.vc-xray-chip {
+  border: 1px solid var(--vc-border);
+  background: var(--vc-surface);
+  color: var(--vc-accent);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font: 700 11px var(--vc-font-sans);
+  cursor: pointer;
+}
+.vc-xray-chip:hover {
+  border-color: var(--vc-accent);
+  background: var(--vc-good-bg);
+}
+.vc-xray-cluster {
+  background: var(--vc-warn-bg);
+  border: 1px solid var(--vc-border);
+  border-left: 3px solid var(--vc-gold);
+  border-radius: 8px;
+  padding: 9px 10px;
+  margin-bottom: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+/* Decision Journal & Encrypted Sync Code */
+.vc-journal-form {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 8px 0 10px;
+}
+.vc-journal-input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.vc-journal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vc-journal-item {
+  background: var(--vc-surface);
+  border: 1px solid var(--vc-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.vc-journal-text {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--vc-ink);
+}
+.vc-sync-code-box {
+  width: 100%;
+  margin-top: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
 /* Company Detail Drawer Mode Switcher Tabs (Business & Segs | Financials & Lab) */
 .vc-detail-price-line {
   font-size: 13px;

@@ -77,10 +77,19 @@
     return (key && businessProfilesCache[key]) || businessProfilesCache[String(sym).trim().toUpperCase()] || null;
   }
 
+  const JOURNAL_CATEGORIES = [
+    'Thesis Update',
+    'Earnings Call',
+    'Valuation / Entry',
+    'Risk Check',
+    'Buy / Trim Decision'
+  ];
+
   const VIEWS = {
     Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
     Businesses: [],
     Earnings: [],
+    'X-Ray': [],
     Valuation: ['symbol', 'currency', 'marketCap', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'priceFcf', 'ps', 'ev', 'asOf'],
     'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'dividendYield', 'dilutionPct', 'asOf', 'source'],
     Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'alpha3m', 'beta', 'volAnn', 'ytdReturn', 'date'],
@@ -471,6 +480,36 @@
       kpiBox.append(card);
     }
 
+    // Today's Action Queue strip (top urgent opportunities & catalysts)
+    const aqStrip = $('actionQueueStrip');
+    if (aqStrip) {
+      aqStrip.replaceChildren();
+      const queue = M.buildActionQueue(allRows, todayIso).slice(0, 6);
+      if (queue.length) {
+        aqStrip.append(el('span', 'vc-aq-label', 'Action Queue:'));
+        for (const item of queue) {
+          const btn = el('button', 'vc-aq-pill');
+          btn.type = 'button';
+          btn.title = `${item.symbol} (${item.name}) · ${item.reasons.map((x) => x.tag).join(' · ')}`;
+          btn.onclick = () => openCompanyDetail(item.symbol, 'financials');
+          btn.append(el('strong', '', item.symbol));
+          const lead = item.reasons[0];
+          if (lead) {
+            const cls =
+              lead.tone === 'good'
+                ? 'vc-badge vc-badge-good'
+                : lead.tone === 'bad'
+                  ? 'vc-badge vc-badge-bad'
+                  : lead.tone === 'warn'
+                    ? 'vc-badge vc-badge-warn'
+                    : 'vc-badge';
+            btn.append(el('span', cls, lead.tag));
+          }
+          aqStrip.append(btn);
+        }
+      }
+    }
+
     // 3 Highlight Boxes: Biggest Movers, Zone Crossings, Estimate / Score / Earnings Watch
     const movers = allRows
       .filter((r) => typeof r.dayMove === 'number')
@@ -803,6 +842,11 @@
 
     if (activeView === 'Earnings') {
       renderEarningsView(box, allRows, sorted);
+      return;
+    }
+
+    if (activeView === 'X-Ray') {
+      renderXrayView(box, allRows, sorted);
       return;
     }
 
@@ -1679,6 +1723,393 @@
   }
 
   // -------------------------------------------------------------------------
+  // Render: Watchlist Exposure & Hidden-Factor X-Ray (#4)
+  // -------------------------------------------------------------------------
+  function openPortfolioWeightsModal(rows) {
+    const weights = { ...(state.settings.portfolioWeights || {}) };
+    openModal(`Custom Portfolio Weights (%) · ${currentList().name}`, (body, close) => {
+      body.append(
+        el(
+          'p',
+          'vc-muted',
+          'Optional: enter target or actual position weights (%) to weight the Exposure X-Ray. Leave blank or click "Use Equal Weight" to analyze all companies equally. Stored locally and included in Encrypted Sync.'
+        )
+      );
+      const sumBadge = el('span', 'vc-badge vc-badge-good', 'Sum: 0%');
+      const topBar = el('div', 'vc-between');
+      topBar.style.marginBottom = '10px';
+      const bClearAll = el('button', 'vc-btn vc-btn-sm', 'Clear All (Equal Weight)');
+      bClearAll.type = 'button';
+      topBar.append(sumBadge, bClearAll);
+      body.append(topBar);
+
+      const inputs = {};
+      const recomputeSum = () => {
+        const s = Object.values(inputs).reduce((a, inp) => a + (Number(inp.value) > 0 ? Number(inp.value) : 0), 0);
+        sumBadge.textContent = s > 0 ? `Entered Sum: ${s.toFixed(1)}% (auto-normalized to 100%)` : 'Mode: Equal Weight';
+      };
+
+      const grid = el('div', 'vc-form-grid');
+      grid.style.maxHeight = '48vh';
+      grid.style.overflowY = 'auto';
+      for (const r of rows) {
+        const f = el('label', 'vc-field', `${r.symbol} · ${(r.name || '').slice(0, 14)}`);
+        const inp = el('input', 'vc-input');
+        inp.type = 'number';
+        inp.min = '0';
+        inp.max = '100';
+        inp.step = '0.5';
+        inp.placeholder = '0%';
+        inp.value = weights[r.symbol] > 0 ? String(weights[r.symbol]) : '';
+        inp.oninput = recomputeSum;
+        f.append(inp);
+        grid.append(f);
+        inputs[r.symbol] = inp;
+      }
+      bClearAll.onclick = () => {
+        for (const inp of Object.values(inputs)) inp.value = '';
+        recomputeSum();
+      };
+      recomputeSum();
+      body.append(grid);
+
+      const acts = el('div', 'vc-row');
+      acts.style.marginTop = '12px';
+      const bSave = el('button', 'vc-btn vc-btn-primary', 'Apply Position Weights');
+      bSave.type = 'button';
+      bSave.onclick = () => {
+        pushUndo('Update X-Ray portfolio weights');
+        const nextW = { ...(state.settings.portfolioWeights || {}) };
+        for (const r of rows) {
+          const val = Number(inputs[r.symbol].value);
+          if (Number.isFinite(val) && val > 0) nextW[r.symbol] = Number(val.toFixed(2));
+          else delete nextW[r.symbol];
+        }
+        state.settings.portfolioWeights = nextW;
+        close();
+        persist('Updated Exposure X-Ray position weights.');
+      };
+      const bCancel = el('button', 'vc-btn', 'Cancel');
+      bCancel.type = 'button';
+      bCancel.onclick = close;
+      acts.append(bSave, bCancel);
+      body.append(acts);
+    });
+  }
+
+  function renderXrayView(box, allRows, filteredRows) {
+    const targetRows = filteredRows.length ? filteredRows : allRows;
+    const customW = state.settings.portfolioWeights || {};
+    const xray = M.computeWatchlistExposureXray(targetRows, businessProfilesCache, customW, { clusterThreshold: 0.72 });
+
+    const intro = el('div', 'vc-biz-intro');
+    const headTop = el('div', 'vc-between');
+    const titleBox = el('div');
+    titleBox.append(
+      el(
+        'div',
+        'vc-biz-intro-title',
+        `Watchlist Exposure & Hidden-Factor X-Ray · ${currentList().name} (${xray.count} active)`
+      ),
+      el(
+        'div',
+        'vc-muted',
+        xray.mode === 'custom'
+          ? `Weighted by your custom position weights (raw sum ${xray.rawWeightSum}%, normalized to 100%). Reveals hidden end-market factor overlaps and high-correlation clusters (r ≥ 0.72).`
+          : `Equal-weighted across ${xray.count} companies (${(100 / (xray.count || 1)).toFixed(1)}% each). Add optional position weights to inspect true portfolio risk & hidden factor overlaps.`
+      )
+    );
+    const actBtns = el('div', 'vc-row');
+    const bWeights = el('button', 'vc-btn vc-btn-primary vc-btn-sm', xray.mode === 'custom' ? 'Edit Weights (%)' : 'Set Position Weights');
+    bWeights.type = 'button';
+    bWeights.onclick = () => openPortfolioWeightsModal(targetRows);
+    actBtns.append(bWeights);
+    if (xray.mode === 'custom') {
+      const bReset = el('button', 'vc-btn vc-btn-sm', 'Equal Weight');
+      bReset.type = 'button';
+      bReset.onclick = () => {
+        pushUndo('Reset X-Ray weights to equal');
+        const nextW = { ...(state.settings.portfolioWeights || {}) };
+        for (const r of targetRows) delete nextW[r.symbol];
+        state.settings.portfolioWeights = nextW;
+        persist('Switched Exposure X-Ray back to Equal Weight.');
+      };
+      actBtns.append(bReset);
+    }
+    headTop.append(titleBox, actBtns);
+    intro.append(headTop);
+    box.append(intro);
+
+    // 1. Top X-Ray KPI Grid
+    const kpiGrid = el('div', 'vc-thesis-kpis');
+    const kpiDefs = [
+      ['Effective Diversification', `${xray.effectiveN} / ${xray.count}`, xray.mode === 'custom' ? 'Effective N (1 / HHI) · Custom Wts' : 'Equal-weighted positions'],
+      ['Buy-Zone Exposure', `${xray.weightedStats.inZoneWeightPct ?? 0}%`, `${(xray.valuationBuckets[0]?.count) || 0} companies in initial/aggr zone`],
+      ['Correlation Clusters', `${xray.correlationClusters.length} clusters`, 'Connected groups moving together (r ≥ 0.72)'],
+      ['Wtd Fwd P/E · Off ATH', `${xray.weightedStats.avgFwdPe != null ? xray.weightedStats.avgFwdPe + 'x' : '—'} · ${xray.weightedStats.avgOffAth != null ? xray.weightedStats.avgOffAth + '%' : '—'}`, `Wtd Viden Score: ${xray.weightedStats.avgScore != null ? xray.weightedStats.avgScore + '/100' : '—'}`]
+    ];
+    for (const [lbl, val, sub] of kpiDefs) {
+      const k = el('div', 'vc-kpi-card');
+      k.append(el('div', 'vc-kpi-label', lbl), el('div', 'vc-kpi-value', val), el('div', 'vc-kpi-sub', sub));
+      kpiGrid.append(k);
+    }
+    box.append(kpiGrid);
+
+    // Helper for clean horizontal bar exposure cards
+    const renderBarsCard = (eyebrow, title, note, items, maxCap, tone) => {
+      const card = el('div', 'vc-detail-card');
+      card.append(el('div', 'vc-eyebrow', eyebrow), el('h3', '', title));
+      if (note) card.append(el('p', 'vc-muted', note));
+      if (!items || !items.length) {
+        card.append(el('p', 'vc-muted', 'No exposure data available for current filter.'));
+        return card;
+      }
+      const listEl = el('div', 'vc-xray-list');
+      for (const it of items) {
+        const row = el('div', 'vc-xray-row');
+        const rTop = el('div', 'vc-between');
+        rTop.style.fontSize = '12.5px';
+        rTop.append(
+          el('span', 'vc-xray-lbl', it.label),
+          el('strong', '', `${it.weightPct.toFixed(1)}% (${it.count})`)
+        );
+        const track = el('div', 'vc-meter-bar');
+        const fill = el('div', 'vc-meter-fill' + (tone ? ` vc-xray-fill-${tone}` : ''));
+        const wPct = Math.min(100, (it.weightPct / (maxCap || 100)) * 100);
+        fill.style.width = `${wPct}%`;
+        track.append(fill);
+
+        const chips = el('div', 'vc-xray-chips');
+        for (const sym of (it.symbols || []).slice(0, 10)) {
+          const ch = el('button', 'vc-xray-chip', sym);
+          ch.type = 'button';
+          ch.onclick = () => openCompanyDetail(sym, 'business');
+          chips.append(ch);
+        }
+        if ((it.symbols || []).length > 10) {
+          chips.append(el('span', 'vc-muted', `+${it.symbols.length - 10} more`));
+        }
+        row.append(rTop, track, chips);
+        listEl.append(row);
+      }
+      card.append(listEl);
+      return card;
+    };
+
+    // 2. Hidden End-Market Macro Factors + Correlation Clusters (2-col grid)
+    const topGrid = el('div', 'vc-detail-grid');
+    topGrid.append(
+      renderBarsCard(
+        'Look-Through Sensitivity (Non-Exclusive)',
+        'Hidden End-Market Factor Exposure',
+        'Derived from each company’s Business Profile verticals & segments — companies can touch multiple macro drivers simultaneously (so totals exceed 100%).',
+        xray.macroFactorBreakdown,
+        100,
+        'teal'
+      )
+    );
+
+    // Correlation Clusters & Top Pairs Card
+    const clCard = el('div', 'vc-detail-card');
+    clCard.append(
+      el('div', 'vc-eyebrow', '260-Day Daily Return Co-Movement (No Benchmarks Required)'),
+      el('h3', '', `Hidden Correlation Clusters (r ≥ 0.72)`)
+    );
+    if (xray.correlationClusters.length) {
+      clCard.append(
+        el(
+          'p',
+          'vc-muted',
+          'Stocks moving with daily correlation r ≥ 0.72 behave like a single concentrated macro bet during market drawdowns. Tap any symbol to inspect.'
+        )
+      );
+      for (const cl of xray.correlationClusters) {
+        const boxCl = el('div', 'vc-xray-cluster');
+        const cTop = el('div', 'vc-between');
+        cTop.append(
+          el('strong', '', `${cl.label} Cluster (${cl.symbols.length} stocks)`),
+          el('span', 'vc-badge vc-badge-warn', `${cl.combinedWeightPct}% wt · avg r=${cl.avgR.toFixed(2)}`)
+        );
+        const chips = el('div', 'vc-xray-chips');
+        for (const sym of cl.symbols) {
+          const ch = el('button', 'vc-xray-chip', sym);
+          ch.type = 'button';
+          ch.onclick = () => openCompanyDetail(sym, 'financials');
+          chips.append(ch);
+        }
+        boxCl.append(cTop, chips);
+        clCard.append(boxCl);
+      }
+    } else {
+      clCard.append(
+        el(
+          'p',
+          'vc-muted',
+          'No pairs in this view exceed r ≥ 0.72 on >=40 overlapping trading days (good diversification, or refresh prices to populate 260-day history).'
+        )
+      );
+    }
+
+    if (xray.topCorrelatedPairs.length) {
+      clCard.append(el('div', 'vc-eyebrow', 'Highest Correlated Pairs (r ≥ 0.65)'));
+      const pTbl = el('table', 'vc-mini-table');
+      pTbl.innerHTML = '<thead><tr><th>Pair</th><th>Daily Corr (r)</th><th>Signal</th></tr></thead>';
+      const ptb = pTbl.createTBody();
+      for (const p of xray.topCorrelatedPairs.slice(0, 8)) {
+        const tr = ptb.insertRow();
+        const tdPair = tr.insertCell();
+        const bA = el('button', 'vc-xray-chip', p.a);
+        bA.type = 'button';
+        bA.onclick = () => openCompanyDetail(p.a, 'financials');
+        const bB = el('button', 'vc-xray-chip', p.b);
+        bB.type = 'button';
+        bB.onclick = () => openCompanyDetail(p.b, 'financials');
+        tdPair.append(bA, document.createTextNode(' ↔ '), bB);
+        tr.append(
+          el('td', p.r >= 0.78 ? 'vc-num-bad' : 'vc-num-warn', p.r.toFixed(2)),
+          el('td', 'vc-muted', p.r >= 0.8 ? 'Very High Overlap' : p.r >= 0.72 ? 'Clustered Bet' : 'Moderate Overlap')
+        );
+      }
+      const pWrap = el('div', 'vc-table-scroll');
+      pWrap.append(pTbl);
+      clCard.append(pWrap);
+    }
+    topGrid.append(clCard);
+    box.append(topGrid);
+
+    // 3. Theme Breakdown + Valuation & Triage Mix (2-col grid)
+    const midGrid = el('div', 'vc-detail-grid');
+    midGrid.append(
+      renderBarsCard('Primary Sector / Theme', 'Watchlist Theme Allocation', null, xray.themeBreakdown, 100, 'navy'),
+      renderBarsCard('Actionability & Risk Distribution', 'Valuation & Buy-Zone Mix', null, xray.valuationBuckets, 100, 'gold')
+    );
+    box.append(midGrid);
+
+    // 4. Currency + HQ Geography (2-col grid)
+    const geoGrid = el('div', 'vc-detail-grid');
+    geoGrid.append(
+      renderBarsCard('FX Listing Exposure', 'Currency Breakdown', null, xray.currencyBreakdown, 100, 'teal'),
+      renderBarsCard('Jurisdiction Mix (from Business Profiles)', 'Headquarters Geography', null, xray.hqRegionBreakdown, 100, 'navy')
+    );
+    box.append(geoGrid);
+  }
+
+  // -------------------------------------------------------------------------
+  // Timestamped Investment Decision Journal (Per-Company Card)
+  // -------------------------------------------------------------------------
+  function renderDecisionJournalCard(container, r, sym) {
+    const card = el('div', 'vc-detail-card');
+    card.style.marginTop = '14px';
+    const entries = Array.isArray(r.userEdits?.journal)
+      ? r.userEdits.journal
+      : Array.isArray(r.journal)
+        ? r.journal
+        : [];
+
+    const head = el('div', 'vc-between');
+    head.append(
+      el('div', '', ''),
+      el('span', 'vc-badge', `${entries.length} logged`)
+    );
+    head.firstChild.append(
+      el('div', 'vc-eyebrow', 'Timestamped Research & Decision Log (Stored Locally + Synced)'),
+      el('h3', '', `Investment Decision Journal · ${sym}`)
+    );
+    card.append(head);
+
+    // Inline Quick-Log Form (auto-stamps current date & price!)
+    const form = el('div', 'vc-journal-form');
+    const catSel = el('select', 'vc-select');
+    catSel.setAttribute('aria-label', 'Journal entry category');
+    for (const c of JOURNAL_CATEGORIES) {
+      catSel.append(new Option(c, c));
+    }
+    const textInp = el('input', 'vc-input vc-journal-input');
+    textInp.placeholder = `Log thesis update, earnings takeaway, or buy/trim trigger at ${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}...`;
+    const bLog = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Log Entry');
+    bLog.type = 'button';
+
+    const submitEntry = () => {
+      const txt = textInp.value.trim();
+      if (!txt) return;
+      pushUndo(`Log journal entry for ${sym}`);
+      const cur = state.data[sym] || { symbol: sym };
+      const existing = Array.isArray(cur.userEdits?.journal)
+        ? cur.userEdits.journal.slice()
+        : Array.isArray(cur.journal)
+          ? cur.journal.slice()
+          : [];
+      const nowIso = new Date().toISOString();
+      existing.unshift({
+        id: `j-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        date: nowIso.slice(0, 10),
+        createdAt: nowIso,
+        category: catSel.value,
+        price: typeof r.price === 'number' ? Number(r.price.toFixed(2)) : null,
+        currency: r.currency || 'USD',
+        text: txt
+      });
+      cur.userEdits = { ...(cur.userEdits || {}), journal: existing };
+      cur.journal = existing;
+      state.data[sym] = cur;
+      persist(`Logged journal entry for ${sym}.`);
+      if (activeDetailSymbol === sym) openCompanyDetail(sym, activeDetailTab);
+    };
+    bLog.onclick = submitEntry;
+    textInp.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitEntry();
+      }
+    };
+    form.append(catSel, textInp, bLog);
+    card.append(form);
+
+    if (entries.length) {
+      const list = el('div', 'vc-journal-list');
+      entries.forEach((item, idx) => {
+        const row = el('div', 'vc-journal-item');
+        const rHead = el('div', 'vc-between');
+        const left = el('div', 'vc-row');
+        left.append(
+          el('span', 'vc-badge vc-badge-good', item.category || 'Note'),
+          el('span', 'vc-muted', item.date || ''),
+          item.price != null ? el('span', 'vc-badge', `@ ${item.currency || r.currency} ${Number(item.price).toFixed(2)}`) : document.createTextNode('')
+        );
+        const bDel = el('button', 'vc-btn vc-btn-sm', '×');
+        bDel.type = 'button';
+        bDel.title = 'Delete journal entry';
+        bDel.style.cssText = 'min-height:24px;padding:1px 7px';
+        bDel.onclick = () => {
+          pushUndo(`Delete journal entry for ${sym}`);
+          const cur = state.data[sym] || { symbol: sym };
+          const nextJ = entries.filter((_, i) => i !== idx);
+          cur.userEdits = { ...(cur.userEdits || {}), journal: nextJ };
+          cur.journal = nextJ;
+          state.data[sym] = cur;
+          persist(`Removed journal entry for ${sym}.`);
+          if (activeDetailSymbol === sym) openCompanyDetail(sym, activeDetailTab);
+        };
+        rHead.append(left, bDel);
+        row.append(rHead, el('p', 'vc-journal-text', item.text));
+        list.append(row);
+      });
+      card.append(list);
+    } else {
+      card.append(
+        el(
+          'p',
+          'vc-muted',
+          'No journal entries logged yet for this company. Every entry automatically records today’s date and share price so you can audit past decisions cleanly.'
+        )
+      );
+    }
+
+    container.append(card);
+    return card;
+  }
+
+  // -------------------------------------------------------------------------
   // Dedicated Company Business & Segments Page (Inside Detail Drawer)
   // -------------------------------------------------------------------------
   function renderBusinessProfilePage(content, r, q, sym) {
@@ -1989,6 +2420,9 @@
       }
       content.append(diveCard);
     }
+
+    const jCardBiz = renderDecisionJournalCard(content, r, sym);
+    addJump('Journal', jCardBiz);
   }
 
   // -------------------------------------------------------------------------
@@ -2695,6 +3129,9 @@
     }
     resGrid.append(sCard);
     content.append(resGrid);
+
+    const jCardFin = renderDecisionJournalCard(content, r, sym);
+    addJump('Journal', jCardFin);
 
     body.append(head, content);
     if (!dlg.open) dlg.showModal();
@@ -3984,9 +4421,273 @@
     });
   }
 
+  function openGlobalJournalModal() {
+    let activeCat = 'All';
+    openModal('Investment Decision Journal · All Companies', (body, close) => {
+      const allEntries = [];
+      for (const [sym, rec] of Object.entries(state.data || {})) {
+        const list = Array.isArray(rec?.userEdits?.journal)
+          ? rec.userEdits.journal
+          : Array.isArray(rec?.journal)
+            ? rec.journal
+            : [];
+        for (const item of list) {
+          if (item && item.text) {
+            allEntries.push({ symbol: sym, name: rec.research?.name || rec.name || sym, ...item });
+          }
+        }
+      }
+      allEntries.sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
+
+      const filterBar = el('div', 'vc-hstrip');
+      filterBar.style.marginBottom = '10px';
+      const listMount = el('div', 'vc-journal-list');
+
+      const renderList = () => {
+        filterBar.replaceChildren();
+        for (const cat of ['All', ...JOURNAL_CATEGORIES]) {
+          const b = el('button', 'vc-pill' + (activeCat === cat ? ' is-active' : ''), cat);
+          b.type = 'button';
+          b.onclick = () => {
+            activeCat = cat;
+            renderList();
+          };
+          filterBar.append(b);
+        }
+        listMount.replaceChildren();
+        const filtered = activeCat === 'All' ? allEntries : allEntries.filter((e) => e.category === activeCat);
+        if (!filtered.length) {
+          listMount.append(
+            el(
+              'p',
+              'vc-muted',
+              allEntries.length
+                ? `No journal entries under "${activeCat}".`
+                : 'No decision journal entries logged yet. Open any stock to log timestamped thesis updates, earnings takeaways, or entry decisions.'
+            )
+          );
+          return;
+        }
+        for (const item of filtered) {
+          const row = el('div', 'vc-journal-item');
+          const rHead = el('div', 'vc-between');
+          const left = el('div', 'vc-row');
+          const symBtn = el('button', 'vc-xray-chip', item.symbol);
+          symBtn.type = 'button';
+          symBtn.onclick = () => {
+            close();
+            openCompanyDetail(item.symbol, 'financials');
+          };
+          left.append(
+            symBtn,
+            el('span', 'vc-badge vc-badge-good', item.category || 'Note'),
+            el('span', 'vc-muted', item.date || ''),
+            item.price != null ? el('span', 'vc-badge', `@ ${item.currency || 'USD'} ${Number(item.price).toFixed(2)}`) : document.createTextNode('')
+          );
+          rHead.append(left);
+          row.append(rHead, el('p', 'vc-journal-text', item.text));
+          listMount.append(row);
+        }
+      };
+
+      renderList();
+      body.append(
+        el('p', 'vc-muted', `${allEntries.length} timestamped entries across your research watchlist. All entries are stored locally and carried over in Encrypted Sync Codes.`),
+        filterBar,
+        listMount
+      );
+    });
+  }
+
+  function openEncryptedSyncModal() {
+    openModal('Zero-Login Encrypted Sync (Phone ↔ Desktop)', (body, close) => {
+      const delta = S.extractPersonalSyncDelta(state);
+      const st = delta.stats || {};
+
+      body.append(
+        el(
+          'p',
+          'vc-muted',
+          'End-to-end AES-256-GCM encryption (PBKDF2-SHA256, 210,000 iterations) directly in your browser. Zero accounts, zero servers, zero Google Drive. Syncs ONLY your personal edits (notes, targets, custom lists, scorecards, journal, checklists, weights) while keeping live market quotes intact.'
+        )
+      );
+
+      // Summary of personal delta
+      const statStrip = el('div', 'vc-prov-strip');
+      statStrip.style.marginBottom = '12px';
+      statStrip.append(
+        el('span', 'vc-badge', `${st.lists || 0} lists`),
+        el('span', 'vc-badge', `${st.notes || 0} notes`),
+        el('span', 'vc-badge', `${st.targets || 0} targets`),
+        el('span', 'vc-badge', `${st.scorecards || 0} scorecards`),
+        el('span', 'vc-badge', `${st.journalEntries || 0} journal`),
+        el('span', 'vc-badge', `${st.checklistItems || 0} checklist`),
+        el('span', 'vc-badge', `${st.portfolioWeights || 0} weights`)
+      );
+      body.append(statStrip);
+
+      // Section 1: Generate Encrypted Sync Code
+      const expCard = el('div', 'vc-detail-card');
+      expCard.style.marginBottom = '12px';
+      expCard.append(el('h3', '', '1 · Export Encrypted Sync Code (From This Device)'));
+
+      const fPass1 = el('label', 'vc-field', 'Passphrase (min 6 characters — remember this for your other device)');
+      const pass1 = el('input', 'vc-input');
+      pass1.type = 'password';
+      pass1.autocomplete = 'new-password';
+      pass1.placeholder = 'Enter a personal sync passphrase...';
+      fPass1.append(pass1);
+
+      const outTa = el('textarea', 'vc-input vc-sync-code-box');
+      outTa.rows = 3;
+      outTa.readOnly = true;
+      outTa.placeholder = 'Encrypted VIDEN-SYNC-V1:... code will appear here.';
+
+      const expMsg = el('div', 'vc-muted', '');
+      expMsg.style.marginTop = '6px';
+
+      const expActs = el('div', 'vc-row');
+      expActs.style.marginTop = '8px';
+      const bGen = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Encrypt & Generate Code');
+      bGen.type = 'button';
+      const bCopy = el('button', 'vc-btn vc-btn-sm', 'Copy Code');
+      bCopy.type = 'button';
+      bCopy.disabled = true;
+      const bDl = el('button', 'vc-btn vc-btn-sm', 'Download .txt');
+      bDl.type = 'button';
+      bDl.disabled = true;
+
+      bGen.onclick = async () => {
+        expMsg.className = 'vc-muted';
+        expMsg.textContent = 'Encrypting with AES-256-GCM...';
+        bGen.disabled = true;
+        try {
+          const freshDelta = S.extractPersonalSyncDelta(state);
+          const code = await S.encryptSyncDelta(freshDelta, pass1.value);
+          outTa.value = code;
+          bCopy.disabled = false;
+          bDl.disabled = false;
+          expMsg.className = 'vc-num-good';
+          expMsg.textContent = `Encrypted (${code.length.toLocaleString()} chars). Paste into Notes/Signal/email to yourself and decrypt on your other device.`;
+        } catch (err) {
+          expMsg.className = 'vc-num-bad';
+          expMsg.textContent = err && err.message ? err.message : 'Encryption failed.';
+        } finally {
+          bGen.disabled = false;
+        }
+      };
+
+      bCopy.onclick = async () => {
+        if (!outTa.value) return;
+        try {
+          await navigator.clipboard.writeText(outTa.value);
+          expMsg.className = 'vc-num-good';
+          expMsg.textContent = 'Copied encrypted sync code to clipboard.';
+        } catch {
+          outTa.select();
+          expMsg.textContent = 'Selected sync code — press Ctrl/Cmd+C to copy.';
+        }
+      };
+
+      bDl.onclick = () => {
+        if (!outTa.value) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([outTa.value + '\n'], { type: 'text/plain' }));
+        a.download = `viden-capital-sync-${new Date().toISOString().slice(0, 10)}.viden-sync.txt`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      };
+
+      expActs.append(bGen, bCopy, bDl);
+      expCard.append(fPass1, expActs, outTa, expMsg);
+      body.append(expCard);
+
+      // Section 2: Decrypt & Merge Incoming Sync Code
+      const impCard = el('div', 'vc-detail-card');
+      impCard.append(el('h3', '', '2 · Decrypt & Merge Sync Code (On Target Device)'));
+
+      const fCode = el('label', 'vc-field', 'Paste VIDEN-SYNC-V1:... Code');
+      const inTa = el('textarea', 'vc-input vc-sync-code-box');
+      inTa.rows = 3;
+      inTa.placeholder = 'Paste encrypted VIDEN-SYNC-V1:... sync code here...';
+      fCode.append(inTa);
+
+      const fPass2 = el('label', 'vc-field', 'Passphrase');
+      fPass2.style.marginTop = '8px';
+      const pass2 = el('input', 'vc-input');
+      pass2.type = 'password';
+      pass2.autocomplete = 'current-password';
+      pass2.placeholder = 'Enter the same passphrase...';
+      fPass2.append(pass2);
+
+      const impMsg = el('div', 'vc-muted', '');
+      impMsg.style.marginTop = '6px';
+      const previewBox = el('div');
+
+      const impActs = el('div', 'vc-row');
+      impActs.style.marginTop = '8px';
+      const bDecrypt = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Decrypt & Preview Merge');
+      bDecrypt.type = 'button';
+
+      const fileLbl = el('label', 'vc-btn vc-btn-sm', 'Load .txt File');
+      const fileInp = document.createElement('input');
+      fileInp.type = 'file';
+      fileInp.accept = '.txt';
+      fileInp.hidden = true;
+      fileInp.onchange = async (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (f) inTa.value = (await f.text()).trim();
+        e.target.value = '';
+      };
+      fileLbl.append(fileInp);
+
+      bDecrypt.onclick = async () => {
+        previewBox.replaceChildren();
+        impMsg.className = 'vc-muted';
+        impMsg.textContent = 'Decrypting and verifying AES-GCM authentication tag...';
+        bDecrypt.disabled = true;
+        try {
+          const decoded = await S.decryptSyncDelta(inTa.value, pass2.value);
+          const ds = decoded.stats || {};
+          impMsg.className = 'vc-num-good';
+          impMsg.textContent = `Decrypted snapshot from ${(decoded.exportedAt || '').slice(0, 16).replace('T', ' ')} UTC.`;
+
+          const pCard = el('div', 'vc-callout-trough');
+          pCard.style.marginTop = '8px';
+          pCard.append(
+            el('strong', '', 'Ready to merge: '),
+            document.createTextNode(
+              `${ds.lists || 0} lists · ${ds.symbolsWithEdits || 0} symbols with edits (${ds.notes || 0} notes, ${ds.targets || 0} targets, ${ds.scorecards || 0} scorecards, ${ds.journalEntries || 0} journal entries, ${ds.checklistItems || 0} checklist items, ${ds.portfolioWeights || 0} portfolio weights). Live market quotes remain untouched.`
+            )
+          );
+          const bApply = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Apply & Merge Into This Device');
+          bApply.type = 'button';
+          bApply.style.marginTop = '8px';
+          bApply.onclick = () => {
+            pushUndo('Apply Encrypted Sync');
+            const res = S.mergePersonalSyncDelta(state, decoded);
+            state = res.state;
+            close();
+            persist(`Encrypted sync merged (${res.mergedSymbols} symbols updated · personal edits & checklists synced).`);
+          };
+          previewBox.append(pCard, bApply);
+        } catch (err) {
+          impMsg.className = 'vc-num-bad';
+          impMsg.textContent = err && err.message ? err.message : 'Decryption failed.';
+        } finally {
+          bDecrypt.disabled = false;
+        }
+      };
+
+      impActs.append(bDecrypt, fileLbl);
+      impCard.append(fCode, fPass2, impActs, impMsg, previewBox);
+      body.append(impCard);
+    });
+  }
+
   async function loadBusinessProfiles() {
     try {
-      const res = await fetch('/capital/business-profiles.json?v=20261224b', { cache: 'no-cache' });
+      const res = await fetch('/capital/business-profiles.json?v=20261224c', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !payload.profiles || typeof payload.profiles !== 'object') return false;
@@ -3997,7 +4698,7 @@
         if (key) next[key] = v;
       }
       businessProfilesCache = next;
-      if (activeView === 'Businesses' || activeView === 'Earnings') renderAll();
+      if (activeView === 'Businesses' || activeView === 'Earnings' || activeView === 'X-Ray') renderAll();
       if (activeDetailSymbol && $('detailDialog') && $('detailDialog').open) {
         openCompanyDetail(activeDetailSymbol, activeDetailTab);
       }
@@ -4058,7 +4759,7 @@
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261224b', { cache: 'no-cache' });
+      const res = await fetch('/capital/research-data.json?v=20261224c', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
@@ -4157,7 +4858,7 @@
     const get = (t) => parts.find((p) => p.type === t)?.value || '';
     const wd = get('weekday');
     if (['Sat', 'Sun'].includes(wd)) return;
-    const minutes = Number(get('hour')) * 60 + Number(get('minute'));
+    const minutes = (Number(get('hour')) % 24) * 60 + Number(get('minute'));
     const nyToday = `${get('year')}-${get('month')}-${get('day')}`;
     if (minutes >= 16 * 60 + 30 && currentList().lastAutoCheck !== nyToday) {
       currentList().lastAutoCheck = nyToday;
@@ -4214,6 +4915,8 @@
   if ($('refreshSecBtn')) $('refreshSecBtn').onclick = refreshSecActiveList;
   if ($('loadBenchBtn')) $('loadBenchBtn').onclick = () => loadBenchmarks(false);
   if ($('loadResearchBtn')) $('loadResearchBtn').onclick = () => loadPublishedResearch(true);
+  if ($('encryptedSyncBtn')) $('encryptedSyncBtn').onclick = openEncryptedSyncModal;
+  if ($('journalBtn')) $('journalBtn').onclick = openGlobalJournalModal;
   $('addSymbolsBtn').onclick = openAddSymbolsModal;
   $('demoBtn').onclick = loadSyntheticDemo;
   $('scoreWeightsBtn').onclick = openScoreWeightsModal;
