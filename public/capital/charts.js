@@ -847,12 +847,182 @@
     container.append(svg, legend);
   }
 
+  // -------------------------------------------------------------------------
+  // 7. Business Segment Mix Chart (Top-Line Revenue % vs Bottom-Line Profit %)
+  // -------------------------------------------------------------------------
+  const SEGMENT_PALETTE = ['#12655d', '#1e3a5f', '#c5a059', '#3b7a57', '#6d5b97', '#b06d2c'];
+
+  function renderSegmentMixChart(container, segments, options) {
+    container.replaceChildren();
+    const opts = options || {};
+    const compact = Boolean(opts.compact);
+    const list = Array.isArray(segments) ? segments : [];
+
+    if (!list.length) {
+      container.append(make('div', 'vc-muted', 'No structured segment breakdown available yet.'));
+      return;
+    }
+
+    const revSegs = list.filter((s) => typeof s.revenueSharePct === 'number' && s.revenueSharePct > 0);
+    const profSegs = list.filter((s) => typeof s.profitSharePct === 'number');
+    const posProfSegs = profSegs.filter((s) => s.profitSharePct > 0);
+    const negProfSegs = profSegs.filter((s) => s.profitSharePct < 0);
+
+    if (compact) {
+      if (!revSegs.length) {
+        container.append(
+          make('div', 'vc-seg-pre-rev', 'Pre-revenue / Development Stage — see Business Page for planned verticals & cost structure.')
+        );
+        return;
+      }
+      const totalRev = revSegs.reduce((a, b) => a + b.revenueSharePct, 0) || 100;
+      const bar = make('div', 'vc-seg-bar vc-seg-bar-compact');
+      bar.setAttribute('role', 'img');
+      bar.setAttribute(
+        'aria-label',
+        'Top-line revenue mix: ' + revSegs.map((s) => `${s.name} ${s.revenueSharePct}%`).join(', ')
+      );
+      const legend = make('div', 'vc-seg-legend vc-seg-legend-compact');
+
+      list.forEach((seg, idx) => {
+        const color = SEGMENT_PALETTE[idx % SEGMENT_PALETTE.length];
+        if (typeof seg.revenueSharePct === 'number' && seg.revenueSharePct > 0) {
+          const slice = make('div', 'vc-seg-slice');
+          slice.style.width = `${(seg.revenueSharePct / totalRev) * 100}%`;
+          slice.style.background = color;
+          slice.title = `${seg.name}: ${seg.revenueSharePct}% of revenue`;
+          bar.append(slice);
+        }
+        const item = make('span', 'vc-seg-leg-item');
+        const dot = make('span', 'vc-seg-dot');
+        dot.style.background = color;
+        const shortName = seg.name.split('(')[0].trim();
+        const revTxt = typeof seg.revenueSharePct === 'number' ? `${seg.revenueSharePct}%` : 'Eq/Pre';
+        item.append(dot, document.createTextNode(`${shortName} ${revTxt}`));
+        legend.append(item);
+      });
+      container.append(bar, legend);
+      return;
+    }
+
+    // Full mode: Top-Line Revenue Contribution vs Bottom-Line Operating/Profit Contribution
+    const wrap = make('div', 'vc-seg-full');
+    const barsGrid = make('div', 'vc-seg-bars-grid');
+
+    // A. Top-Line Revenue Bar
+    const revBox = make('div', 'vc-seg-bar-block');
+    revBox.append(make('div', 'vc-seg-bar-title', 'Top-Line Contribution (% of Revenue)'));
+    if (revSegs.length) {
+      const totalRev = revSegs.reduce((a, b) => a + b.revenueSharePct, 0) || 100;
+      const bar = make('div', 'vc-seg-bar');
+      bar.setAttribute('role', 'img');
+      bar.setAttribute(
+        'aria-label',
+        'Top-line revenue mix: ' + revSegs.map((s) => `${s.name} ${s.revenueSharePct}%`).join(', ')
+      );
+      list.forEach((seg, idx) => {
+        if (typeof seg.revenueSharePct !== 'number' || seg.revenueSharePct <= 0) return;
+        const color = SEGMENT_PALETTE[idx % SEGMENT_PALETTE.length];
+        const pct = (seg.revenueSharePct / totalRev) * 100;
+        const slice = make('div', 'vc-seg-slice', seg.revenueSharePct >= 12 ? `${seg.revenueSharePct}%` : '');
+        slice.style.width = `${pct}%`;
+        slice.style.background = color;
+        slice.title = `${seg.name}: ${seg.revenueSharePct}% of revenue`;
+        bar.append(slice);
+      });
+      revBox.append(bar);
+    } else {
+      revBox.append(
+        make('div', 'vc-seg-pre-rev', 'Pre-revenue / development-stage business — no commercial segment revenue split yet.')
+      );
+    }
+    barsGrid.append(revBox);
+
+    // B. Bottom-Line Profit / Operating Contribution Bar
+    const profBox = make('div', 'vc-seg-bar-block');
+    profBox.append(
+      make(
+        'div',
+        'vc-seg-bar-title',
+        negProfSegs.length
+          ? 'Bottom-Line Contribution (% of Segment Profit · Excl. Loss Drags Shown Below)'
+          : 'Bottom-Line Contribution (% of Segment Profit / EBITDA)'
+      )
+    );
+    if (posProfSegs.length) {
+      const totalPos = posProfSegs.reduce((a, b) => a + b.profitSharePct, 0) || 100;
+      const bar = make('div', 'vc-seg-bar');
+      bar.setAttribute('role', 'img');
+      bar.setAttribute(
+        'aria-label',
+        'Bottom-line profit mix: ' + profSegs.map((s) => `${s.name} ${s.profitSharePct}%`).join(', ')
+      );
+      list.forEach((seg, idx) => {
+        if (typeof seg.profitSharePct !== 'number' || seg.profitSharePct <= 0) return;
+        const color = SEGMENT_PALETTE[idx % SEGMENT_PALETTE.length];
+        const widthPct = (seg.profitSharePct / totalPos) * 100;
+        const slice = make('div', 'vc-seg-slice', widthPct >= 14 ? `${seg.profitSharePct}%` : '');
+        slice.style.width = `${widthPct}%`;
+        slice.style.background = color;
+        slice.title = `${seg.name}: ${seg.profitSharePct}% of net segment profit`;
+        bar.append(slice);
+      });
+      profBox.append(bar);
+    } else {
+      profBox.append(
+        make(
+          'div',
+          'vc-seg-pre-rev',
+          'Segment operating profit split is not disclosed or business is pre-profit / private.'
+        )
+      );
+    }
+    barsGrid.append(profBox);
+    wrap.append(barsGrid);
+
+    // Loss-making / Investment Drag Callout (honest visual treatment for negative profit contributors)
+    if (negProfSegs.length) {
+      const dragBox = make('div', 'vc-callout-peak');
+      dragBox.style.marginTop = '10px';
+      const dragText = negProfSegs
+        .map((s) => `${s.name} (${s.profitSharePct}% of net segment profit — ${s.marginLabel || 'Loss-making'})`)
+        .join('; ');
+      dragBox.append(
+        make('strong', '', 'Loss / Investment Drag: '),
+        document.createTextNode(
+          `${dragText}. Profitable core segments therefore contribute >100% of consolidated net segment profit.`
+        )
+      );
+      wrap.append(dragBox);
+    }
+
+    // Color-coded legend pairing Rev % and Profit % per segment
+    const legend = make('div', 'vc-seg-legend');
+    list.forEach((seg, idx) => {
+      const color = SEGMENT_PALETTE[idx % SEGMENT_PALETTE.length];
+      const item = make('span', 'vc-seg-leg-item');
+      const dot = make('span', 'vc-seg-dot');
+      dot.style.background = color;
+      const revStr = typeof seg.revenueSharePct === 'number' ? `Rev ${seg.revenueSharePct}%` : 'Pre-rev';
+      const profStr =
+        typeof seg.profitSharePct === 'number'
+          ? ` · Profit ${seg.profitSharePct > 0 ? '' : ''}${seg.profitSharePct}%`
+          : '';
+      item.append(dot, document.createTextNode(`${seg.name} (${revStr}${profStr})`));
+      legend.append(item);
+    });
+    wrap.append(legend);
+    container.append(wrap);
+  }
+
   return {
+    SEGMENT_PALETTE,
     renderDrawdownHeatmap,
     renderValuationScatter,
     renderPriceChart,
     renderValuationBandsChart,
     renderCorrelationHeatmap,
-    renderThesisChart
+    renderThesisChart,
+    renderSegmentMixChart
   };
 });
