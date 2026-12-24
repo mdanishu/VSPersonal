@@ -34,12 +34,22 @@
   let thesisCustomCagr = null;
   let isRefreshing = false;
   let activeDetailSymbol = null;
+  let activeDetailTab = 'financials';
   let showPePriceChannel = false;
   const BENCHMARK_SYMBOLS = ['SPY', 'XLU', 'XLI', 'SMH'];
   const benchmarkCache = {};
+  let businessProfilesCache = {};
+
+  function getBusinessProfile(sym) {
+    if (!sym) return null;
+    const normObj = S.normalizeSymbol(sym);
+    const key = typeof normObj === 'string' ? normObj : normObj && normObj.symbol;
+    return (key && businessProfilesCache[key]) || businessProfilesCache[String(sym).trim().toUpperCase()] || null;
+  }
 
   const VIEWS = {
     Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
+    Businesses: [],
     Valuation: ['symbol', 'currency', 'marketCap', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'priceFcf', 'ps', 'ev', 'asOf'],
     'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'dividendYield', 'dilutionPct', 'asOf', 'source'],
     Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'alpha3m', 'beta', 'volAnn', 'ytdReturn', 'date'],
@@ -313,7 +323,19 @@
       .filter((r) => {
         if (activeTag && !(Array.isArray(r.tags) && r.tags.includes(activeTag))) return false;
         if (q) {
-          const hay = [r.symbol, r.name, r.theme, r.sector, r.historicalAlias, ...(r.tags || [])].join(' ').toUpperCase();
+          const bp = getBusinessProfile(r.symbol);
+          const bpBits = bp
+            ? [
+                bp.hq,
+                bp.thesisRole,
+                bp.overview,
+                ...(bp.verticals || []),
+                ...((bp.segments || []).map((s) => s.name))
+              ]
+            : [];
+          const hay = [r.symbol, r.name, r.theme, r.sector, r.historicalAlias, ...(r.tags || []), ...bpBits]
+            .join(' ')
+            .toUpperCase();
           if (!hay.includes(q)) return false;
         }
         const fn = SCREENS[activeScreen] || SCREENS.All;
@@ -722,6 +744,11 @@
         })()
       );
       box.append(msg);
+      return;
+    }
+
+    if (activeView === 'Businesses') {
+      renderBusinessesView(box, sorted);
       return;
     }
 
@@ -1250,10 +1277,421 @@
   }
 
   // -------------------------------------------------------------------------
-  // Full-Screen Company Detail Drawer (Answers Q3 & Q4 completely!)
+  // Render: Businesses Directory View (Fidelity-style Summaries & Segment Mix)
   // -------------------------------------------------------------------------
-  async function openCompanyDetail(sym) {
+  function renderBusinessesView(box, sorted) {
+    const curatedCount = sorted.filter((r) => Boolean(getBusinessProfile(r.symbol))).length;
+    const intro = el('div', 'vc-biz-intro');
+    intro.append(
+      el(
+        'div',
+        'vc-biz-intro-title',
+        `Business & Segment Dossiers (${sorted.length} shown · ${curatedCount} curated profiles)`
+      ),
+      el(
+        'div',
+        'vc-muted',
+        'Qualitative business summaries, end-market verticals, and top-line segment mix for every watchlist company. Search by vertical or segment (e.g. "HVDC", "liquid cooling", "nuclear", "HBM") and tap any business for its full Segment Economics page.'
+      )
+    );
+    box.append(intro);
+
+    const grid = el('div', 'vc-biz-grid');
+    for (const r of sorted) {
+      const bp = getBusinessProfile(r.symbol);
+      const card = el('article', 'vc-biz-card');
+      card.onclick = (e) => {
+        if (e.target && e.target.closest && e.target.closest('button, a')) return;
+        openCompanyDetail(r.symbol, 'business');
+      };
+
+      const top = el('div', 'vc-biz-card-head');
+      const left = el('div', 'vc-biz-card-id');
+      const symLine = el('div', 'vc-mcard-sym-row');
+      symLine.append(el('span', 'vc-mcard-sym', (r.pinned ? '★ ' : '') + r.symbol));
+      if (typeof r.rank === 'number') symLine.append(el('span', 'vc-badge', `#${Math.round(r.rank)}`));
+      if (bp && bp.segments && bp.segments.length) {
+        symLine.append(el('span', 'vc-badge', `${bp.segments.length} segs`));
+      }
+      const subMeta = [r.name, bp && bp.hq ? bp.hq : r.theme].filter(Boolean).join(' · ');
+      left.append(symLine, el('div', 'vc-biz-card-sub', subMeta));
+
+      const right = el('div', 'vc-mcard-price-col');
+      right.append(
+        el('span', 'vc-mcard-price', `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}`),
+        r.dayMove != null
+          ? el('span', 'vc-badge ' + (r.dayMove >= 0 ? 'vc-badge-good' : 'vc-badge-bad'), `${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(1)}%`)
+          : el('span', 'vc-muted', r.theme || '')
+      );
+      top.append(left, right);
+
+      const summaryTxt =
+        (bp && bp.overview) ||
+        (r.note ? `Personal Note: ${r.note}` : M.generateDeterministicSummary(r));
+      const overviewP = el('p', 'vc-biz-overview', summaryTxt);
+
+      const vertRow = el('div', 'vc-vert-row');
+      const verts = bp && Array.isArray(bp.verticals) && bp.verticals.length
+        ? bp.verticals.slice(0, 4)
+        : [r.theme, r.sector].filter(Boolean);
+      for (const v of verts) {
+        vertRow.append(el('span', 'vc-vert-pill', v));
+      }
+
+      const segWrap = el('div', 'vc-biz-seg-preview');
+      if (bp && Array.isArray(bp.segments) && bp.segments.length) {
+        C.renderSegmentMixChart(segWrap, bp.segments, { compact: true });
+      } else {
+        segWrap.append(
+          el('div', 'vc-seg-pre-rev', 'Custom ticker — open Business Page to view SEC margin/cost profile or add segment notes.')
+        );
+      }
+
+      const foot = el('div', 'vc-biz-card-foot');
+      const thesisSpan = el(
+        'span',
+        'vc-biz-thesis-snip',
+        (bp && bp.thesisRole) || (r.theme ? `Watchlist theme: ${r.theme}` : 'Watchlist research candidate')
+      );
+      const actGroup = el('div', 'vc-biz-card-actions');
+      const bFin = el('button', 'vc-btn vc-btn-sm', 'Financials');
+      bFin.type = 'button';
+      bFin.onclick = () => openCompanyDetail(r.symbol, 'financials');
+      const bBiz = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Business Page ›');
+      bBiz.type = 'button';
+      bBiz.onclick = () => openCompanyDetail(r.symbol, 'business');
+      actGroup.append(bFin, bBiz);
+      foot.append(thesisSpan, actGroup);
+
+      card.append(top, overviewP, vertRow, segWrap, foot);
+      grid.append(card);
+    }
+    box.append(grid);
+  }
+
+  // -------------------------------------------------------------------------
+  // Dedicated Company Business & Segments Page (Inside Detail Drawer)
+  // -------------------------------------------------------------------------
+  function renderBusinessProfilePage(content, r, q, sym) {
+    const bp = getBusinessProfile(sym);
+    const jumpBar = el('div', 'vc-hstrip vc-jump-bar');
+    jumpBar.setAttribute('aria-label', 'Jump to business section');
+    const addJump = (label, node) => {
+      const chip = el('button', 'vc-jump-chip', label);
+      chip.type = 'button';
+      chip.onclick = () => node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      jumpBar.append(chip);
+    };
+    content.append(jumpBar);
+
+    if (!bp) {
+      // Deterministic Fallback for Custom Newly Added Tickers
+      const fbCard = el('div', 'vc-detail-card');
+      fbCard.style.marginBottom = '14px';
+      addJump('Profile', fbCard);
+      fbCard.append(
+        el('div', 'vc-eyebrow', 'Auto-Generated Business & Cost Snapshot (Custom Ticker)'),
+        el('h3', '', `${r.name || sym} — Qualitative & Fundamental Overview`),
+        el(
+          'p',
+          'vc-biz-full-overview',
+          `${r.name || sym} (${sym}) is tracked on your Viden Capital watchlist${r.theme ? ` under ${r.theme}` : ''}. No pre-authored segment profile is stored for this custom ticker yet—quantitative cost and margin signals below are derived directly from your imported metrics and SEC EDGAR filings.`
+        )
+      );
+      if (r.note) {
+        const np = el('div', 'vc-callout-trough');
+        np.append(el('strong', '', 'Your Business Notes: '), document.createTextNode(r.note));
+        fbCard.append(np);
+      }
+      const metricsStrip = el('div', 'vc-tech-grid');
+      const secTtm = r.sec && r.sec.ttm ? r.sec.ttm : {};
+      const fmtB = (v) => (typeof v === 'number' ? `$${(v / 1e9).toFixed(2)}B` : '—');
+      const cells = [
+        ['Market Cap', r.marketCap ? `${r.currency} ${formatMcap(r.marketCap)}` : '—'],
+        ['SEC TTM Rev', fmtB(secTtm.revenue)],
+        ['Rev Growth YoY', formatCell(r.growth, 'signedPct')],
+        ['Op Margin', formatCell(r.margin, 'pct')],
+        ['ROIC', formatCell(r.roic, 'pct')],
+        ['FCF Yield', formatCell(r.fcf, 'pct')]
+      ];
+      for (const [lbl, val] of cells) {
+        const c = el('div', 'vc-tech-cell');
+        c.append(el('small', '', lbl), el('strong', '', val));
+        metricsStrip.append(c);
+      }
+      fbCard.append(metricsStrip);
+
+      const acts = el('div', 'vc-row');
+      acts.style.marginTop = '12px';
+      const bAddNote = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Add Personal Business Summary / Notes');
+      bAddNote.type = 'button';
+      bAddNote.onclick = () => openEditRecordModal(sym);
+      const bFetchSec = el('button', 'vc-btn vc-btn-sm', 'Fetch SEC EDGAR Filing');
+      bFetchSec.type = 'button';
+      bFetchSec.onclick = async () => {
+        if (state.settings.offlineMode) return setStatus('Offline Mode is active.');
+        bFetchSec.disabled = true;
+        bFetchSec.textContent = 'Fetching SEC...';
+        await fetchSecForSymbol(sym);
+        openCompanyDetail(sym, 'business');
+      };
+      acts.append(bAddNote, bFetchSec);
+      fbCard.append(acts);
+      content.append(fbCard);
+      return;
+    }
+
+    // 1. Fidelity-Style Company Overview, Metadata & Watchlist Thesis Role
+    const profCard = el('div', 'vc-detail-card');
+    profCard.style.marginBottom = '14px';
+    addJump('Overview', profCard);
+
+    const metaStrip = el('div', 'vc-prov-strip');
+    metaStrip.style.marginTop = '0';
+    metaStrip.style.marginBottom = '10px';
+    if (bp.hq) metaStrip.append(el('span', 'vc-badge', `HQ: ${bp.hq}`));
+    if (bp.founded) metaStrip.append(el('span', 'vc-badge', `Founded: ${bp.founded}`));
+    if (bp.fiscalYearEnd) metaStrip.append(el('span', 'vc-badge', `FY End: ${bp.fiscalYearEnd}`));
+    if (r.theme) metaStrip.append(el('span', 'vc-badge vc-badge-good', r.theme));
+    if (bp.basis) metaStrip.append(el('span', 'vc-badge', bp.basis));
+
+    profCard.append(
+      el('div', 'vc-eyebrow', 'Business Profile · Qualitative Company Summary'),
+      el('h3', '', `What ${bp.name || r.name} Does`),
+      metaStrip,
+      el('p', 'vc-biz-full-overview', bp.overview)
+    );
+
+    if (bp.thesisRole) {
+      const thesisBox = el('div', 'vc-callout-trough');
+      thesisBox.style.marginTop = '10px';
+      thesisBox.append(el('strong', '', 'Watchlist Role & Justification: '), document.createTextNode(bp.thesisRole));
+      profCard.append(thesisBox);
+    }
+
+    if (Array.isArray(bp.verticals) && bp.verticals.length) {
+      const vWrap = el('div');
+      vWrap.style.marginTop = '12px';
+      vWrap.append(el('div', 'vc-eyebrow', 'Core End-Market Verticals'));
+      const vRow = el('div', 'vc-vert-row');
+      for (const v of bp.verticals) {
+        vRow.append(el('span', 'vc-vert-pill vc-vert-pill-lg', v));
+      }
+      vWrap.append(vRow);
+      profCard.append(vWrap);
+    }
+    content.append(profCard);
+
+    // 2. Top-Line vs. Bottom-Line Segment Contribution Visual
+    const mixCard = el('div', 'vc-detail-card');
+    mixCard.style.marginBottom = '14px';
+    addJump('Segment Mix', mixCard);
+    mixCard.append(
+      el('div', 'vc-eyebrow', 'Revenue vs. Profit Engine Analysis'),
+      el('h3', '', `Segment Contribution Breakdown (${(bp.segments || []).length} Operating Units)`),
+      el(
+        'p',
+        'vc-muted',
+        `Compares each segment’s share of consolidated top-line revenue against its share of segment operating profit / EBITDA (${bp.basis || 'latest reported mix'}).`
+      )
+    );
+    const mixMount = el('div');
+    C.renderSegmentMixChart(mixMount, bp.segments || [], { compact: false });
+    mixCard.append(mixMount);
+    content.append(mixCard);
+
+    // 3. Detailed Segment Economics Table + Mobile-Friendly Segment Breakdown Cards
+    const econCard = el('div', 'vc-detail-card');
+    econCard.style.marginBottom = '14px';
+    addJump('Segment Economics', econCard);
+    econCard.append(
+      el('div', 'vc-eyebrow', 'Unit-by-Unit Top Line, Bottom Line, Growth & Cost Drivers'),
+      el('h3', '', 'Segment Economics & Operating Drivers')
+    );
+
+    const segs = Array.isArray(bp.segments) ? bp.segments : [];
+    const palette = C.SEGMENT_PALETTE || ['#12655d', '#1e3a5f', '#c5a059', '#3b7a57', '#6d5b97', '#b06d2c'];
+
+    // Structured Comparison Table (wrapped in .vc-table-scroll for 0 horizontal overflow on mobile)
+    if (segs.length) {
+      const segTbl = el('table', 'vc-mini-table vc-seg-table');
+      segTbl.innerHTML =
+        '<thead><tr><th>Segment</th><th>Rev Mix</th><th>Profit Mix</th><th>Margin Profile</th><th>Growth Trajectory</th><th>Primary Cost Drivers</th></tr></thead>';
+      const stb = segTbl.createTBody();
+      segs.forEach((seg, idx) => {
+        const tr = stb.insertRow();
+        const tdName = tr.insertCell();
+        const dot = el('span', 'vc-seg-dot');
+        dot.style.background = palette[idx % palette.length];
+        dot.style.marginRight = '6px';
+        tdName.append(dot, el('strong', '', seg.name));
+
+        const revTxt = typeof seg.revenueSharePct === 'number' ? `${seg.revenueSharePct}%` : 'Pre-rev';
+        const profTxt = typeof seg.profitSharePct === 'number' ? `${seg.profitSharePct}%` : 'n/d';
+        const profCls =
+          typeof seg.profitSharePct === 'number'
+            ? seg.profitSharePct < 0
+              ? 'vc-num-bad'
+              : seg.profitSharePct >= 50
+                ? 'vc-num-good'
+                : ''
+            : 'vc-muted';
+        tr.append(
+          el('td', '', revTxt),
+          el('td', profCls, profTxt),
+          el('td', '', seg.marginLabel || '—'),
+          el('td', '', seg.growthProfile || '—'),
+          el('td', '', seg.costProfile || '—')
+        );
+      });
+      const segScroll = el('div', 'vc-table-scroll');
+      segScroll.append(segTbl);
+      econCard.append(segScroll);
+
+      // Detailed Readable Segment Cards Grid (especially clear on Android phones!)
+      const segCardsGrid = el('div', 'vc-seg-cards-grid');
+      segs.forEach((seg, idx) => {
+        const sc = el('div', 'vc-seg-card');
+        sc.style.borderLeftColor = palette[idx % palette.length];
+        const scHead = el('div', 'vc-seg-card-head');
+        scHead.append(el('strong', '', seg.name));
+        const badges = el('div', 'vc-seg-card-badges');
+        badges.append(
+          el('span', 'vc-badge', typeof seg.revenueSharePct === 'number' ? `Rev ${seg.revenueSharePct}%` : 'Pre-rev')
+        );
+        if (typeof seg.profitSharePct === 'number') {
+          badges.append(
+            el(
+              'span',
+              'vc-badge ' + (seg.profitSharePct < 0 ? 'vc-badge-bad' : seg.profitSharePct >= 50 ? 'vc-badge-good' : ''),
+              `Profit ${seg.profitSharePct}%`
+            )
+          );
+        }
+        scHead.append(badges);
+
+        const descP = el('p', 'vc-seg-card-desc', seg.description || '');
+        const metaDl = el('div', 'vc-seg-card-meta');
+        if (seg.marginLabel) {
+          const d = el('div');
+          d.append(el('span', 'vc-seg-meta-k', 'Margin: '), document.createTextNode(seg.marginLabel));
+          metaDl.append(d);
+        }
+        if (seg.growthProfile) {
+          const d = el('div');
+          d.append(el('span', 'vc-seg-meta-k', 'Growth: '), document.createTextNode(seg.growthProfile));
+          metaDl.append(d);
+        }
+        if (seg.costProfile) {
+          const d = el('div');
+          d.append(el('span', 'vc-seg-meta-k', 'Costs: '), document.createTextNode(seg.costProfile));
+          metaDl.append(d);
+        }
+        sc.append(scHead, descP, metaDl);
+        segCardsGrid.append(sc);
+      });
+      econCard.append(segCardsGrid);
+    }
+    content.append(econCard);
+
+    // 4. Business Model, Cost Structure & Key Fundamental Drivers (2-column grid)
+    const modelGrid = el('div', 'vc-detail-grid');
+    addJump('Model & Costs', modelGrid);
+
+    const bmCard = el('div', 'vc-detail-card');
+    bmCard.append(
+      el('div', 'vc-eyebrow', 'How the Business Makes Money & Spends Capital'),
+      el('h3', '', 'Business Model & Cost Structure'),
+      (() => {
+        const p = el('p', '');
+        p.style.margin = '0 0 10px';
+        p.append(el('strong', '', 'Business Model: '), document.createTextNode(bp.businessModel || '—'));
+        return p;
+      })(),
+      (() => {
+        const p = el('p', '');
+        p.style.margin = '0 0 10px';
+        p.append(el('strong', '', 'Cost Structure & Capex: '), document.createTextNode(bp.costStructure || '—'));
+        return p;
+      })()
+    );
+    // Live Quantitative Economics Strip from current record / SEC
+    const quantStrip = el('div', 'vc-prov-strip');
+    if (r.marketCap) quantStrip.append(el('span', 'vc-badge', `Mkt Cap: ${r.currency} ${formatMcap(r.marketCap)}`));
+    if (r.growth != null) quantStrip.append(el('span', 'vc-badge', `Rev YoY: ${formatCell(r.growth, 'signedPct')}`));
+    if (r.margin != null) quantStrip.append(el('span', 'vc-badge', `Op Margin: ${formatCell(r.margin, 'pct')}`));
+    if (r.roic != null) quantStrip.append(el('span', 'vc-badge', `ROIC: ${formatCell(r.roic, 'pct')}`));
+    if (r.fcf != null) quantStrip.append(el('span', 'vc-badge', `FCF Yield: ${formatCell(r.fcf, 'pct')}`));
+    if (r.debt != null) quantStrip.append(el('span', 'vc-badge', `Debt/EBITDA: ${formatCell(r.debt, 'x')}`));
+    if (quantStrip.childNodes.length) bmCard.append(quantStrip);
+
+    const drvCard = el('div', 'vc-detail-card');
+    drvCard.append(
+      el('div', 'vc-eyebrow', 'What Moves Intrinsic Value Over 2–5 Years'),
+      el('h3', '', 'Key Fundamental Drivers to Track')
+    );
+    const ul = el('ul', 'vc-biz-driver-list');
+    for (const d of bp.keyDrivers || []) {
+      ul.append(el('li', '', d));
+    }
+    drvCard.append(ul);
+
+    if (r.note) {
+      const np = el('div', 'vc-callout-neutral');
+      np.style.marginTop = '10px';
+      np.append(el('strong', '', 'Your Personal Note: '), document.createTextNode(r.note));
+      drvCard.append(np);
+    }
+
+    const ctaRow = el('div', 'vc-row');
+    ctaRow.style.marginTop = '12px';
+    const bGoFin = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Open Valuation, Charts & Scenario Lab →');
+    bGoFin.type = 'button';
+    bGoFin.onclick = () => openCompanyDetail(sym, 'financials');
+    const bEditNotes = el('button', 'vc-btn vc-btn-sm', 'Edit Personal Notes');
+    bEditNotes.type = 'button';
+    bEditNotes.onclick = () => openEditRecordModal(sym);
+    ctaRow.append(bGoFin, bEditNotes);
+    drvCard.append(ctaRow);
+
+    modelGrid.append(bmCard, drvCard);
+    content.append(modelGrid);
+
+    // 5. Imported Deep Dive Moat / Risks / Opposing Thesis (when available)
+    if (Array.isArray(q.dive) && q.dive.length) {
+      const diveCard = el('div', 'vc-detail-card');
+      addJump('Deep Dive', diveCard);
+      diveCard.append(
+        el('div', 'vc-eyebrow', `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'} (Imported Judgment)`),
+        el('h3', '', 'Competitive Moat, Catalysts, Risks & Opposing Thesis')
+      );
+      for (const [secTitle, secBody] of q.dive) {
+        const det = el('details');
+        det.open = /moat|segment|catalyst|risk|opposing|bull|bear/i.test(secTitle);
+        det.style.marginBottom = '8px';
+        const sum = el('summary', '', secTitle);
+        sum.style.fontWeight = '600';
+        sum.style.cursor = 'pointer';
+        det.append(sum, el('p', 'vc-muted', secBody));
+        diveCard.append(det);
+      }
+      content.append(diveCard);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Full-Screen Company Detail Drawer (Business & Segments + Financials & Lab)
+  // -------------------------------------------------------------------------
+  async function openCompanyDetail(sym, requestedTab) {
     activeDetailSymbol = sym;
+    if (requestedTab === 'business' || requestedTab === 'financials') {
+      activeDetailTab = requestedTab;
+    } else if (activeView === 'Businesses') {
+      activeDetailTab = 'business';
+    } else {
+      activeDetailTab = 'financials';
+    }
+
     const dlg = $('detailDialog');
     const body = $('detailContent');
     body.replaceChildren();
@@ -1269,8 +1707,9 @@
 
     const r = buildRow(sym);
     const q = r.research || {};
+    const bp = getBusinessProfile(sym);
 
-    // Compact Sticky Header (Pinned top-right Close + single-row action strip)
+    // Compact Sticky Header (Pinned top-right Close + Mode Switcher + Action Strip)
     const head = el('div', 'vc-detail-head');
     const topRow = el('div', 'vc-detail-top-row');
     const hLeft = el('div');
@@ -1278,21 +1717,19 @@
     const eyebrowText = [
       r.symbol,
       r.historicalAlias ? `Alias: ${r.historicalAlias}` : null,
-      r.theme || 'Equity Research'
+      r.theme || 'Equity Research',
+      bp && bp.hq ? bp.hq : null
     ]
       .filter(Boolean)
       .join(' · ');
-    hLeft.append(
-      el('div', 'vc-eyebrow', eyebrowText),
-      el('h2', '', r.name || r.symbol),
-      el(
-        'div',
-        '',
-        `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}` +
-          (r.dayMove != null ? ` (${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(2)}% 1D)` : '') +
-          ` · ${r.date || 'n/a'}`
-      )
+    const priceLine = el(
+      'div',
+      'vc-detail-price-line',
+      `${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}` +
+        (r.dayMove != null ? ` (${r.dayMove > 0 ? '+' : ''}${r.dayMove.toFixed(2)}% 1D)` : '') +
+        ` · ${r.date || 'n/a'}`
     );
+    hLeft.append(el('div', 'vc-eyebrow', eyebrowText), el('h2', '', r.name || r.symbol), priceLine);
 
     const bClose = el('button', 'vc-header-btn vc-detail-close-btn', '✕');
     bClose.type = 'button';
@@ -1303,6 +1740,34 @@
     };
     topRow.append(hLeft, bClose);
 
+    // Drawer Page Mode Switcher: [ Business & Segments ] | [ Financials & Lab ]
+    const modeBar = el('div', 'vc-detail-mode-tabs');
+    modeBar.setAttribute('role', 'tablist');
+    modeBar.setAttribute('aria-label', 'Company page mode');
+
+    const segCountTxt = bp && Array.isArray(bp.segments) && bp.segments.length ? ` (${bp.segments.length})` : '';
+    const tabBiz = el(
+      'button',
+      'vc-detail-mode-tab' + (activeDetailTab === 'business' ? ' is-active' : ''),
+      `Business & Segs${segCountTxt}`
+    );
+    tabBiz.type = 'button';
+    tabBiz.setAttribute('role', 'tab');
+    tabBiz.setAttribute('aria-selected', String(activeDetailTab === 'business'));
+    tabBiz.onclick = () => openCompanyDetail(sym, 'business');
+
+    const tabFin = el(
+      'button',
+      'vc-detail-mode-tab' + (activeDetailTab === 'financials' ? ' is-active' : ''),
+      'Financials & Lab'
+    );
+    tabFin.type = 'button';
+    tabFin.setAttribute('role', 'tab');
+    tabFin.setAttribute('aria-selected', String(activeDetailTab === 'financials'));
+    tabFin.onclick = () => openCompanyDetail(sym, 'financials');
+
+    modeBar.append(tabBiz, tabFin);
+
     const hActions = el('div', 'vc-hstrip vc-detail-actions-strip');
     const bPin = el('button', 'vc-header-btn', r.pinned ? '★ Pinned' : '☆ Pin');
     bPin.type = 'button';
@@ -1312,10 +1777,10 @@
       cur.userEdits = { ...(cur.userEdits || {}), pinned: cur.pinned };
       state.data[sym] = cur;
       persist();
-      openCompanyDetail(sym);
+      openCompanyDetail(sym, activeDetailTab);
     };
 
-    const bEdit = el('button', 'vc-header-btn', 'Edit Target / Notes');
+    const bEdit = el('button', 'vc-header-btn', 'Edit Notes');
     bEdit.type = 'button';
     bEdit.onclick = () => openEditRecordModal(sym);
 
@@ -1326,7 +1791,7 @@
       bQuote.disabled = true;
       bQuote.textContent = 'Fetching...';
       await refreshSingleSymbol(sym, '5y');
-      openCompanyDetail(sym);
+      openCompanyDetail(sym, activeDetailTab);
     };
 
     const bSec = el('button', 'vc-header-btn', 'Fetch SEC');
@@ -1336,13 +1801,21 @@
       bSec.disabled = true;
       bSec.textContent = 'Fetching SEC...';
       await fetchSecForSymbol(sym);
-      openCompanyDetail(sym);
+      openCompanyDetail(sym, activeDetailTab);
     };
 
     hActions.append(bPin, bEdit, bQuote, bSec);
-    head.append(topRow, hActions);
+    head.append(topRow, modeBar, hActions);
 
     const content = el('div', 'vc-detail-body');
+
+    if (activeDetailTab === 'business') {
+      renderBusinessProfilePage(content, r, q, sym);
+      body.append(head, content);
+      if (!dlg.open) dlg.showModal();
+      return;
+    }
+
     const jumpBar = el('div', 'vc-hstrip vc-jump-bar');
     jumpBar.setAttribute('aria-label', 'Jump to section');
     const addJump = (label, node) => {
@@ -2831,11 +3304,34 @@
     });
   }
 
+  async function loadBusinessProfiles() {
+    try {
+      const res = await fetch('/capital/business-profiles.json?v=20261224a', { cache: 'no-cache' });
+      if (!res.ok) return false;
+      const payload = await res.json();
+      if (!payload || !payload.profiles || typeof payload.profiles !== 'object') return false;
+      const next = {};
+      for (const [k, v] of Object.entries(payload.profiles)) {
+        const normObj = S.normalizeSymbol(k);
+        const key = typeof normObj === 'string' ? normObj : normObj && normObj.symbol;
+        if (key) next[key] = v;
+      }
+      businessProfilesCache = next;
+      if (activeView === 'Businesses') renderAll();
+      if (activeDetailSymbol && $('detailDialog') && $('detailDialog').open) {
+        openCompanyDetail(activeDetailSymbol, activeDetailTab);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function loadPublishedResearch(forceReload) {
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261223b', { cache: 'no-cache' });
+      const res = await fetch('/capital/research-data.json?v=20261224a', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
@@ -3254,6 +3750,7 @@
   if (md && window.innerWidth <= 720) md.open = false;
   applyThemeAndOfflineUi();
   renderAll();
+  loadBusinessProfiles();
   loadPublishedResearch(false).finally(() => {
     hydrateBenchmarksFromIdb();
   });
