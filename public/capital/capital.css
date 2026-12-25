@@ -1906,6 +1906,240 @@ dialog::backdrop {
   font-weight: 700;
 }
 
+/* Decluttered Visual Hierarchy: Compact Morning Brief, 5-Tab + More Row, Quiet Footer & Depth Cards */
+.vc-morning-panel {
+  padding: 13px 16px;
+}
+.vc-morning-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.vc-sync-pill {
+  font-size: 11.5px;
+  color: var(--vc-muted);
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vc-sync-pill:empty {
+  display: none;
+}
+
+.vc-kpi-btn {
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 9px 12px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+.vc-kpi-btn:hover {
+  border-color: var(--vc-accent);
+  background: var(--vc-accent-soft);
+}
+.vc-kpi-btn:active {
+  transform: scale(0.99);
+}
+.vc-kpi-btn .vc-kpi-value {
+  font-size: 19px;
+  margin-top: 2px;
+  line-height: 1.2;
+}
+.vc-kpi-btn .vc-kpi-sub {
+  font-size: 11.5px;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 5-Tab Navigation + Unclipped Sibling "More ▾" Popover */
+.vc-tabs-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin-top: 10px;
+  border-bottom: 1px solid var(--vc-border);
+}
+.vc-tabs-row .vc-view-tabs {
+  margin-top: 0;
+  border-bottom: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.vc-more-views-menu {
+  flex-shrink: 0;
+  display: flex;
+  align-items: stretch;
+}
+.vc-more-views-btn {
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  padding: 8px 11px;
+}
+.vc-more-views-btn.active {
+  color: var(--vc-accent);
+  border-bottom-color: var(--vc-accent);
+}
+.vc-menu-item.is-current {
+  background: var(--vc-accent-soft);
+  color: var(--vc-accent);
+  font-weight: 700;
+}
+
+.vc-controls-stack {
+  display: block;
+}
+.vc-more-filter-select {
+  min-height: 36px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  max-width: 210px;
+}
+.vc-more-filter-select.is-active-filter {
+  border-color: var(--vc-accent);
+  background: var(--vc-accent-soft);
+  color: var(--vc-accent);
+  font-weight: 600;
+}
+
+/* Quiet Transparency Footer */
+.vc-footer-panel {
+  margin-top: 6px;
+  padding: 10px 14px;
+  border-radius: var(--vc-radius);
+  border: 1px solid var(--vc-border);
+  background: transparent;
+}
+.vc-footer-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vc-muted);
+  user-select: none;
+}
+.vc-footer-summary:hover {
+  color: var(--vc-ink);
+}
+
+/* Company Detail Drawer: Brief Signal, Inline Provenance & 1-Click Depth Cards */
+.vc-brief-signal {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vc-inline-prov {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--vc-border);
+}
+.vc-inline-prov > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vc-muted);
+  user-select: none;
+}
+.vc-inline-prov > summary:hover {
+  color: var(--vc-accent);
+}
+
+.vc-depth-card {
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  border-radius: 9px;
+  margin-bottom: 10px;
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+.vc-depth-card[open] {
+  border-color: var(--vc-border-strong);
+}
+.vc-depth-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  user-select: none;
+}
+.vc-depth-summary::-webkit-details-marker {
+  display: none;
+}
+.vc-depth-summary::after {
+  content: '▸';
+  font-size: 13px;
+  color: var(--vc-muted);
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+.vc-depth-card[open] > .vc-depth-summary::after {
+  transform: rotate(90deg);
+  color: var(--vc-accent);
+}
+.vc-depth-summary:hover {
+  background: var(--vc-accent-soft);
+}
+.vc-depth-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.vc-depth-title {
+  font: 700 14px/1.25 var(--vc-font-serif);
+  color: var(--vc-ink);
+}
+.vc-depth-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vc-accent);
+  background: var(--vc-surface);
+  border: 1px solid var(--vc-border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 48%;
+  font-variant-numeric: tabular-nums;
+}
+.vc-depth-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--vc-border);
+  background: var(--vc-surface);
+}
+.vc-depth-sub {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--vc-border);
+}
+.vc-depth-subhead {
+  font: 700 13.5px var(--vc-font-serif);
+  margin: 0 0 8px;
+  color: var(--vc-ink);
+}
+
 /* Responsive Breakpoints */
 @media (min-width: 721px) {
   #mobileModeToggle,
@@ -1965,23 +2199,29 @@ dialog::backdrop {
     padding: 11px 12px;
     margin-bottom: 10px;
   }
+  .vc-morning-panel {
+    padding: 10px 11px;
+  }
   .vc-page-title {
-    font-size: 18px;
+    font-size: 17px;
   }
   .vc-morning-grid {
     gap: 7px;
-    margin-top: 9px;
+    margin-top: 8px;
   }
-  .vc-kpi-card {
-    padding: 8px 10px;
+  .vc-kpi-card,
+  .vc-kpi-btn {
+    padding: 8px 9px;
   }
   .vc-kpi-label {
     font-size: 10px;
   }
-  .vc-kpi-value {
-    font-size: 17px;
+  .vc-kpi-value,
+  .vc-kpi-btn .vc-kpi-value {
+    font-size: 16px;
   }
-  .vc-kpi-sub {
+  .vc-kpi-sub,
+  .vc-kpi-btn .vc-kpi-sub {
     font-size: 11px;
   }
   .vc-list-select {
@@ -1991,15 +2231,41 @@ dialog::backdrop {
     padding: 5px 8px;
     font-size: 13px;
   }
+  .vc-view-tab,
+  .vc-more-views-btn {
+    padding: 7px 9px;
+    font-size: 12.5px;
+    min-height: 35px;
+  }
   .vc-filter-bar {
     gap: 6px;
   }
   .vc-search-input {
     flex: 1 1 100%;
   }
+  .vc-more-filter-select,
   .vc-sort-select {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
+    max-width: none;
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+  .vc-depth-summary {
+    padding: 10px 11px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .vc-depth-meta {
+    max-width: 100%;
+    order: 3;
+    flex-basis: 100%;
+    text-align: left;
+    border-radius: 6px;
+    padding: 2px 7px;
+  }
+  .vc-depth-body {
+    padding: 10px 11px 12px;
   }
   .vc-mobile-cards.is-enabled {
     display: flex;
