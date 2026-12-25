@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
   <title>Viden Capital · Investment Research Terminal</title>
-  <link rel="stylesheet" href="/capital/capital.css?v=20261224c">
+  <link rel="stylesheet" href="/capital/capital.css?v=20261225a">
 </head>
 <body>
   <a class="vc-skip" href="#workspace">Skip to research workspace</a>
@@ -27,12 +27,12 @@
   </header>
 
   <main id="workspace" class="vc-main">
-    <!-- Morning Summary Panel -->
+    <!-- Compact Morning Brief -->
     <section class="vc-panel vc-morning-panel" aria-label="Morning summary">
       <div class="vc-bar-head">
-        <div>
-          <div class="vc-eyebrow vc-desktop-only">Daily Research Brief · Evidence-Based · Zero Cost</div>
-          <h1 class="vc-page-title">Morning Summary</h1>
+        <div class="vc-morning-title-wrap">
+          <h1 class="vc-page-title">Morning Brief</h1>
+          <span id="syncStatus" class="vc-sync-pill"></span>
         </div>
         <div class="vc-row vc-bar-actions">
           <button type="button" id="refreshBtn" class="vc-btn vc-btn-primary vc-btn-sm">Refresh Prices</button>
@@ -63,17 +63,15 @@
       </div>
 
       <div id="morningKpis" class="vc-morning-grid"></div>
-      <div id="syncStatus" class="vc-sync-status"></div>
-      <div id="actionQueueStrip" class="vc-action-queue" aria-label="Today's action queue"></div>
 
-      <details id="morningDetails" class="vc-morning-details" open>
-        <summary id="morningDetailsSummary" class="vc-morning-summary-toggle">Daily Highlights: Biggest Moves, Zones &amp; SEC Filings</summary>
+      <details id="morningDetails" class="vc-morning-details">
+        <summary id="morningDetailsSummary" class="vc-morning-summary-toggle">Daily Highlights · Movers, Buy Zones, Earnings &amp; SEC Filings</summary>
         <div id="morningHighlights" class="vc-morning-highlights"></div>
         <div id="morningFilings" class="vc-filing-feed"></div>
       </details>
     </section>
 
-    <!-- Watchlist & Workspace Controls -->
+    <!-- Primary Research Workspace -->
     <section class="vc-panel vc-workspace-panel" aria-label="Watchlist and screening controls">
       <!-- Clean Single-Line Watchlist Header -->
       <div class="vc-watchlist-bar">
@@ -104,30 +102,39 @@
         </details>
       </div>
 
-      <!-- Primary Workspace Views (Single-row horizontally scrollable tab strip) -->
-      <div id="viewTabs" class="vc-hstrip vc-view-tabs" role="tablist" aria-label="Research views"></div>
+      <!-- Focused 5-Tab Navigation + 1-Click More Views Menu -->
+      <div class="vc-tabs-row">
+        <div id="viewTabs" class="vc-hstrip vc-view-tabs" role="tablist" aria-label="Primary research views"></div>
+        <details id="moreViewsMenu" class="vc-menu vc-more-views-menu">
+          <summary id="moreViewsSummary" class="vc-view-tab vc-more-views-btn">More ▾</summary>
+          <div id="moreViewsPop" class="vc-menu-pop" role="menu"></div>
+        </details>
+      </div>
 
-      <!-- Quick Screens (Single-row horizontally scrollable chip strip) -->
-      <div id="screenBar" class="vc-hstrip vc-screen-strip" aria-label="Quick screens"></div>
-
-      <!-- Search, Sort & Display Mode Toolbar -->
-      <div class="vc-filter-bar">
-        <input type="search" id="searchInput" class="vc-input vc-search-input" placeholder="Search ticker, name, vertical, segment..." aria-label="Filter instruments">
-        <select id="mobileSortSelect" class="vc-select vc-sort-select" aria-label="Sort instruments">
-          <option value="rank:1">Sort: Rank ↑</option>
-          <option value="videnScore:-1">Sort: Score ↓</option>
-          <option value="off:1">Sort: Off ATH (deepest)</option>
-          <option value="discount:-1">Sort: P/E Disc ↓</option>
-          <option value="dayMove:-1">Sort: 1D Move ↓</option>
-          <option value="dayMove:1">Sort: 1D Move ↑</option>
-          <option value="rsi:1">Sort: RSI-14 (lowest)</option>
-          <option value="forward:1">Sort: Fwd P/E ↑</option>
-          <option value="symbol:1">Sort: Symbol A–Z</option>
-        </select>
-        <select id="tagFilter" class="vc-select vc-tag-select" aria-label="Filter by tag">
-          <option value="">All tags</option>
-        </select>
-        <button type="button" id="mobileModeToggle" class="vc-btn vc-btn-sm" title="Toggle mobile cards vs table">Table</button>
+      <!-- Streamlined Quick Filters + Search + Sort Bar -->
+      <div id="controlsRow" class="vc-controls-stack">
+        <div id="screenBar" class="vc-hstrip vc-screen-strip" aria-label="Quick screens"></div>
+        <div class="vc-filter-bar">
+          <input type="search" id="searchInput" class="vc-input vc-search-input" placeholder="Search ticker, name, vertical, segment..." aria-label="Filter instruments">
+          <select id="moreScreenSelect" class="vc-select vc-more-filter-select" aria-label="Additional screens">
+            <option value="">More filters…</option>
+          </select>
+          <select id="mobileSortSelect" class="vc-select vc-sort-select" aria-label="Sort instruments">
+            <option value="rank:1">Sort: Rank ↑</option>
+            <option value="videnScore:-1">Sort: Score ↓</option>
+            <option value="off:1">Sort: Off ATH (deepest)</option>
+            <option value="discount:-1">Sort: P/E Disc ↓</option>
+            <option value="dayMove:-1">Sort: 1D Move ↓</option>
+            <option value="dayMove:1">Sort: 1D Move ↑</option>
+            <option value="rsi:1">Sort: RSI-14 (lowest)</option>
+            <option value="forward:1">Sort: Fwd P/E ↑</option>
+            <option value="symbol:1">Sort: Symbol A–Z</option>
+          </select>
+          <select id="tagFilter" class="vc-select vc-tag-select" aria-label="Filter by tag">
+            <option value="">All tags</option>
+          </select>
+          <button type="button" id="mobileModeToggle" class="vc-btn vc-btn-sm" title="Toggle mobile cards vs table">Table</button>
+        </div>
       </div>
 
       <div id="savedViewsBar" class="vc-saved-bar"></div>
@@ -137,30 +144,30 @@
       <div id="workspaceContent"></div>
     </section>
 
-    <!-- Transparency & Privacy Footer -->
-    <section class="vc-panel" aria-label="Privacy, storage and data transparency">
+    <!-- Quiet Transparency & Privacy Footer -->
+    <footer class="vc-footer-panel" aria-label="Privacy, storage and data transparency">
       <details>
-        <summary style="cursor:pointer;font-weight:600;color:var(--vc-accent)">Privacy, Storage Isolation, Data Provenance &amp; Closed-Browser Scheduler</summary>
-        <div class="vc-detail-grid" style="margin-top:12px">
+        <summary class="vc-footer-summary">Privacy, Local Storage, Methodology &amp; Closed-Browser Scheduler</summary>
+        <div class="vc-detail-grid" style="margin-top:10px">
           <div>
             <p class="vc-muted" style="margin-top:0">
-              <strong>Local-only storage:</strong> Watchlists, notes, manual targets, and imported research remain strictly inside this browser (localStorage + IndexedDB). Browser storage is not encrypted and is separate between preview and production origins. Export JSON before switching devices or clearing browser data. No advertising, cookies, or behavioral tracking run on <code>/capital</code>.
+              <strong>Local-only storage:</strong> Watchlists, notes, manual targets, and imported research remain strictly inside this browser (localStorage + IndexedDB). Browser storage is not encrypted and is separate between preview and production origins. Use <strong>Data &amp; Sync → Encrypted Sync Code</strong> or Export JSON to move edits across devices. No advertising, cookies, or behavioral tracking run on <code>/capital</code>.
             </p>
             <p class="vc-muted">
-              <strong>Public data requests:</strong> Clicking Refresh Prices sends individual ticker symbols to our public quote proxy (Yahoo Finance Chart v8 primary with Stooq CSV fallback) and SEC EDGAR XBRL Company Facts when requested. Toggle <strong>Offline</strong> above to block all outbound network requests while reviewing imported data.
+              <strong>Public data requests:</strong> Refresh Prices fetches daily closes via our edge-cached proxy (Yahoo Finance Chart v8 primary with Stooq CSV fallback) and SEC EDGAR XBRL Company Facts when requested. Toggle <strong>Offline</strong> above to block all outbound network requests while reviewing imported data.
             </p>
           </div>
           <div>
             <p class="vc-muted" style="margin-top:0">
-              <strong>Calculations &amp; provenance:</strong> Signed drawdown = <code>price / ATH − 1</code>; recovery upside = <code>ATH / price − 1</code> (never uses a 2-year high as ATH). P/E discount = <code>1 − trailing P/E / positive 5Y avg P/E</code>. Workbook ratings and entry zones remain immutable by snapshot; recalculated reference zones use verified 200D SMA, 52-week low, and trailing EPS × 5Y P/E with 3% deduplication and ±2% bands capped at price. Zone crossing alerts use fixed prior bands only. Unknown inputs never pass screens silently.
+              <strong>Calculations &amp; provenance:</strong> Signed drawdown = <code>price / ATH − 1</code>; recovery upside = <code>ATH / price − 1</code> (never uses a 2-year high as ATH). P/E discount = <code>1 − trailing P/E / positive 5Y avg P/E</code>. Workbook ratings and entry zones remain immutable by snapshot; recalculated reference zones use verified 200D SMA, 52-week low, and trailing EPS × 5Y P/E with 3% deduplication and ±2% bands capped at price. Unknown inputs never pass screens silently.
             </p>
             <p class="vc-muted">
-              <strong>Closed-browser updates:</strong> Run <code>node scripts/capital/daily-refresh.mjs --print-schedule</code> on your trusted machine outside Git to schedule weekday post-close snapshots, then open <code>latest.json</code> via <strong>Data &amp; Sync → Sync Local Scheduler File</strong>. Research tool only — not investment advice or brokerage execution.
+              <strong>Closed-browser updates:</strong> Automated weekday post-close edge cache runs after U.S. close, or run <code>node scripts/capital/daily-refresh.mjs --print-schedule</code> locally. Research tool only — not investment advice or brokerage execution.
             </p>
           </div>
         </div>
       </details>
-    </section>
+    </footer>
   </main>
 
   <!-- Generic Form / Merge Preview / Settings Modal -->
@@ -177,10 +184,10 @@
     <div id="detailContent"></div>
   </dialog>
 
-  <script src="/capital/math.js?v=20261224c"></script>
-  <script src="/capital/thesis.js?v=20261224c"></script>
-  <script src="/capital/storage.js?v=20261224c"></script>
-  <script src="/capital/charts.js?v=20261224c"></script>
-  <script src="/capital/app.js?v=20261224c"></script>
+  <script src="/capital/math.js?v=20261225a"></script>
+  <script src="/capital/thesis.js?v=20261225a"></script>
+  <script src="/capital/storage.js?v=20261225a"></script>
+  <script src="/capital/charts.js?v=20261225a"></script>
+  <script src="/capital/app.js?v=20261225a"></script>
 </body>
 </html>

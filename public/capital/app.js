@@ -86,19 +86,40 @@
   ];
 
   const VIEWS = {
-    Overview: ['symbol', 'rank', 'currency', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'rsi', 'videnScore', 'rating', 'date'],
+    Overview: ['symbol', 'rank', 'price', 'dayMove', 'off', 'pe', 'discount', 'forward', 'videnScore', 'initial'],
     Businesses: [],
     Earnings: [],
-    'X-Ray': [],
+    'Entry Levels': ['symbol', 'currency', 'price', 'initial', 'aggressive', 'liveZone', 'target', 'distance', 'risk', 'researchDate'],
     Valuation: ['symbol', 'currency', 'marketCap', 'price', 'ath', 'off', 'upside', 'pe', 'pe5', 'discount', 'forward', 'peg', 'priceFcf', 'ps', 'ev', 'asOf'],
     'Financial Health': ['symbol', 'growth', 'epsGrowth', 'margin', 'roic', 'fcf', 'debt', 'interestCoverage', 'dividendYield', 'dilutionPct', 'asOf', 'source'],
     Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'alpha3m', 'beta', 'volAnn', 'ytdReturn', 'date'],
-    'Entry Levels': ['symbol', 'currency', 'price', 'initial', 'aggressive', 'liveZone', 'target', 'distance', 'risk', 'researchDate'],
     Research: ['symbol', 'rating', 'videnScore', 'signal', 'verdict', 'assessment', 'theme', 'researchDate'],
     Compare: [],
     Visuals: [],
-    'Electricity Thesis': []
+    'Electricity Thesis': [],
+    'X-Ray': []
   };
+
+  // Top-level focused views vs. 1-click depth inside "More ▾"
+  const PRIMARY_VIEWS = ['Overview', 'Businesses', 'Earnings', 'Entry Levels', 'Valuation'];
+  const SECONDARY_VIEW_GROUPS = [
+    { group: 'Deep Fundamentals', views: ['Financial Health', 'Technicals', 'Research'] },
+    { group: 'Analysis & Thesis', views: ['Compare', 'Visuals', 'Electricity Thesis'] },
+    { group: 'Portfolio Tools', views: ['X-Ray'] }
+  ];
+  const PRIMARY_SCREENS = [
+    { key: 'All', label: 'All' },
+    { key: 'In Initial Zone', label: 'Buy Zone' },
+    { key: 'Deep Dives', label: 'Deep Dives' },
+    { key: 'Pinned', label: 'Pinned' }
+  ];
+  const SECONDARY_SCREENS = [
+    'Growth at a Discount',
+    'At / Below Target',
+    'Below 200D',
+    '≥25% Off ATH',
+    'P/E Disc ≥20%'
+  ];
 
   const COL_META = {
     symbol: { title: 'Symbol', type: 'symbol' },
@@ -451,63 +472,57 @@
       .sort((a, b) => a.earningsDate.localeCompare(b.earningsDate));
     const secCovered = allRows.filter((r) => r.sec && r.sec.available).length;
 
+    const nextEarn = upcomingEarnings[0] || null;
+    const crossingsTotal = allRows.reduce((s, r) => s + r.crossings.length, 0);
+    const deepDiveCount = allRows.filter((r) => r.research?.dive?.length || r.userEdits?.personalDive?.length).length;
+
     const kpis = [
       {
-        label: '1 · Latest Close & Coverage',
+        label: 'Latest Close',
         value: latestClose,
-        sub: `${priced.length}/${allRows.length} priced · ${secCovered} SEC XBRL · ${staleFundamentals} stale`
+        sub: `${priced.length}/${allRows.length} priced` + (staleFundamentals ? ` · ${staleFundamentals} stale` : secCovered ? ` · ${secCovered} SEC` : ''),
+        onClick: () => {
+          const md = $('morningDetails');
+          if (md) md.open = !md.open;
+        }
       },
       {
-        label: '2 · Price Zones & Targets',
+        label: 'Buy Zones',
         value: `${inZoneCount} in zone`,
-        sub: `${targetHitCount} at/below personal target · ${allRows.reduce((s, r) => s + r.crossings.length, 0)} new crossing(s)`
+        sub: crossingsTotal > 0 ? `${crossingsTotal} new crossing(s) · ${targetHitCount} at target` : `${targetHitCount} at target · ${gadCount} G@D`,
+        onClick: () => {
+          activeView = activeView === 'Earnings' || activeView === 'Electricity Thesis' || activeView === 'Compare' ? 'Entry Levels' : activeView;
+          activeScreen = 'In Initial Zone';
+          renderAll();
+        }
       },
       {
-        label: '3 · Valuation & Estimates',
-        value: `${gadCount} screen pass`,
-        sub: `Growth at Discount · ${deterioratingCount} fwd>trailing · ${changedScoresCount} score/rating shift(s)`
+        label: 'Upcoming Earnings',
+        value: `${upcomingEarnings.length} next 45d`,
+        sub: nextEarn ? `Next: ${nextEarn.symbol} (${nextEarn.earningsDate.slice(5)})` : 'Click to view calendar',
+        onClick: () => {
+          activeView = 'Earnings';
+          renderAll();
+        }
       },
       {
-        label: '4 · Research Depth & Calendar',
-        value: `${allRows.filter((r) => (r.research?.dive?.length || r.userEdits?.personalDive?.length)).length} deep dives`,
-        sub: `${allRows.filter((r) => r.research?.scenarios?.length).length} modeled · ${upcomingEarnings.length} upcoming earnings`
+        label: 'Deep Research',
+        value: `${deepDiveCount} deep dives`,
+        sub: `${allRows.filter((r) => r.research?.scenarios?.length).length} modeled · ${deterioratingCount} est watch`,
+        onClick: () => {
+          activeView = activeView === 'Earnings' || activeView === 'Electricity Thesis' ? 'Overview' : activeView;
+          activeScreen = 'Deep Dives';
+          renderAll();
+        }
       }
     ];
 
     for (const k of kpis) {
-      const card = el('div', 'vc-kpi-card');
+      const card = el('button', 'vc-kpi-card vc-kpi-btn');
+      card.type = 'button';
+      card.onclick = k.onClick;
       card.append(el('div', 'vc-kpi-label', k.label), el('div', 'vc-kpi-value', k.value), el('div', 'vc-kpi-sub', k.sub));
       kpiBox.append(card);
-    }
-
-    // Today's Action Queue strip (top urgent opportunities & catalysts)
-    const aqStrip = $('actionQueueStrip');
-    if (aqStrip) {
-      aqStrip.replaceChildren();
-      const queue = M.buildActionQueue(allRows, todayIso).slice(0, 6);
-      if (queue.length) {
-        aqStrip.append(el('span', 'vc-aq-label', 'Action Queue:'));
-        for (const item of queue) {
-          const btn = el('button', 'vc-aq-pill');
-          btn.type = 'button';
-          btn.title = `${item.symbol} (${item.name}) · ${item.reasons.map((x) => x.tag).join(' · ')}`;
-          btn.onclick = () => openCompanyDetail(item.symbol, 'financials');
-          btn.append(el('strong', '', item.symbol));
-          const lead = item.reasons[0];
-          if (lead) {
-            const cls =
-              lead.tone === 'good'
-                ? 'vc-badge vc-badge-good'
-                : lead.tone === 'bad'
-                  ? 'vc-badge vc-badge-bad'
-                  : lead.tone === 'warn'
-                    ? 'vc-badge vc-badge-warn'
-                    : 'vc-badge';
-            btn.append(el('span', cls, lead.tag));
-          }
-          aqStrip.append(btn);
-        }
-      }
     }
 
     // 3 Highlight Boxes: Biggest Movers, Zone Crossings, Estimate / Score / Earnings Watch
@@ -664,11 +679,13 @@
           const top = movers[0];
           parts.push(`Top move: ${top.symbol} ${top.dayMove > 0 ? '+' : ''}${top.dayMove.toFixed(1)}%`);
         }
-        if (inZoneCount > 0) parts.push(`${inZoneCount} in buy zone`);
+        if (crossingsTotal > 0) parts.push(`${crossingsTotal} zone crossing`);
+        else if (inZoneCount > 0) parts.push(`${inZoneCount} in buy zone`);
+        if (nextEarn) parts.push(`Next earnings: ${nextEarn.symbol} ${nextEarn.earningsDate.slice(5)}`);
         if (feed.length > 0) parts.push(`${feed.length} SEC filings`);
         sumToggle.textContent = parts.length
           ? `Daily Highlights · ${parts.join(' · ')}`
-          : 'Daily Highlights: Biggest Moves, Zones & SEC Filings';
+          : 'Daily Highlights · Movers, Buy Zones, Earnings & SEC Filings';
       }
     }
   }
@@ -687,38 +704,77 @@
     $('moveRightBtn').disabled = state.activeListIndex >= state.lists.length - 1;
     $('undoBtn').disabled = undoStack.length === 0;
 
-    // View tabs (clean single-row horizontal strip)
+    // Primary View tabs (5 focused top-level tabs) + 1-Click "More ▾" Popover for deeper views
+    const selectView = (vName) => {
+      activeView = vName;
+      if (VIEWS[vName] && VIEWS[vName].length && !VIEWS[vName].includes(sortCol)) {
+        sortCol = VIEWS[vName].includes('rank') ? 'rank' : 'symbol';
+        sortDir = 1;
+      }
+      const mv = $('moreViewsMenu');
+      if (mv) mv.open = false;
+      renderAll();
+    };
+
     const vBox = $('viewTabs');
     vBox.replaceChildren();
-    for (const vName of Object.keys(VIEWS)) {
+    for (const vName of PRIMARY_VIEWS) {
       const b = el('button', 'vc-view-tab' + (activeView === vName ? ' active' : ''), vName);
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(activeView === vName));
-      b.onclick = () => {
-        activeView = vName;
-        if (VIEWS[vName].length && !VIEWS[vName].includes(sortCol)) {
-          sortCol = VIEWS[vName].includes('rank') ? 'rank' : 'symbol';
-          sortDir = 1;
-        }
-        renderAll();
-      };
+      b.onclick = () => selectView(vName);
       vBox.append(b);
     }
 
-    // Quick screens (clean single-row horizontal chip strip)
+    const morePop = $('moreViewsPop');
+    const moreSum = $('moreViewsSummary');
+    if (morePop && moreSum) {
+      morePop.replaceChildren();
+      const isSecondaryActive = !PRIMARY_VIEWS.includes(activeView);
+      moreSum.textContent = isSecondaryActive ? `${activeView} ▾` : 'More ▾';
+      moreSum.classList.toggle('active', isSecondaryActive);
+      SECONDARY_VIEW_GROUPS.forEach((grp, gIdx) => {
+        if (gIdx > 0) morePop.append(el('div', 'vc-menu-divider'));
+        morePop.append(el('div', 'vc-menu-group', grp.group));
+        for (const vName of grp.views) {
+          const item = el('button', 'vc-menu-item' + (activeView === vName ? ' is-current' : ''), activeView === vName ? `✓ ${vName}` : vName);
+          item.type = 'button';
+          item.onclick = () => selectView(vName);
+          morePop.append(item);
+        }
+      });
+    }
+
+    // Hide stock filter/screen strip on non-list macro/compare views for zero visual clutter
+    const hideControls = activeView === 'Electricity Thesis' || activeView === 'Compare';
+    const cRow = $('controlsRow');
+    if (cRow) cRow.style.display = hideControls ? 'none' : '';
+
+    // 4 High-Signal Primary Screen Chips + Additional Screens in #moreScreenSelect
     const sBox = $('screenBar');
     sBox.replaceChildren();
-    for (const sName of Object.keys(SCREENS)) {
-      const count = allRows.filter(SCREENS[sName]).length;
-      const b = el('button', 'vc-btn vc-pill' + (activeScreen === sName ? ' active' : ''), `${sName} (${count})`);
+    for (const { key, label } of PRIMARY_SCREENS) {
+      const count = allRows.filter(SCREENS[key]).length;
+      const b = el('button', 'vc-btn vc-pill' + (activeScreen === key ? ' active' : ''), `${label} (${count})`);
       b.type = 'button';
-      b.setAttribute('aria-pressed', String(activeScreen === sName));
+      b.setAttribute('aria-pressed', String(activeScreen === key));
       b.onclick = () => {
-        activeScreen = sName;
+        activeScreen = key;
         renderAll();
       };
       sBox.append(b);
+    }
+
+    const msSel = $('moreScreenSelect');
+    if (msSel) {
+      msSel.replaceChildren(new Option('More filters…', ''));
+      for (const sName of SECONDARY_SCREENS) {
+        const count = allRows.filter(SCREENS[sName]).length;
+        msSel.append(new Option(`${sName} (${count})`, sName, false, activeScreen === sName));
+      }
+      msSel.value = SECONDARY_SCREENS.includes(activeScreen) ? activeScreen : '';
+      msSel.classList.toggle('is-active-filter', SECONDARY_SCREENS.includes(activeScreen));
     }
 
     // Tag filter (auto-hide when no tags exist to reduce mobile clutter)
@@ -1995,27 +2051,60 @@
   }
 
   // -------------------------------------------------------------------------
+  // Helper: 1-Click Collapsible Depth Card (Shows live headline metric on bar)
+  // -------------------------------------------------------------------------
+  function makeDepthCard({ title, meta, open = false, eyebrow = null }) {
+    const det = el('details', 'vc-depth-card');
+    det.open = Boolean(open);
+    const sum = el('summary', 'vc-depth-summary');
+    const left = el('div', 'vc-depth-title-col');
+    if (eyebrow) left.append(el('span', 'vc-eyebrow', eyebrow));
+    left.append(el('strong', 'vc-depth-title', title));
+    sum.append(left);
+    if (meta) sum.append(el('span', 'vc-depth-meta', meta));
+    const inner = el('div', 'vc-depth-body');
+    det.append(sum, inner);
+    return { det, inner };
+  }
+
+  // -------------------------------------------------------------------------
   // Timestamped Investment Decision Journal (Per-Company Card)
   // -------------------------------------------------------------------------
-  function renderDecisionJournalCard(container, r, sym) {
-    const card = el('div', 'vc-detail-card');
-    card.style.marginTop = '14px';
+  function renderDecisionJournalCard(container, r, sym, opts = {}) {
     const entries = Array.isArray(r.userEdits?.journal)
       ? r.userEdits.journal
       : Array.isArray(r.journal)
         ? r.journal
         : [];
+    const latest = entries[0];
+    const metaTxt = entries.length
+      ? `${entries.length} logged · Latest ${latest.date || ''}`
+      : `0 logged · Stamps ${r.currency} ${r.price != null ? r.price.toFixed(2) : '—'}`;
 
-    const head = el('div', 'vc-between');
-    head.append(
-      el('div', '', ''),
-      el('span', 'vc-badge', `${entries.length} logged`)
-    );
-    head.firstChild.append(
-      el('div', 'vc-eyebrow', 'Timestamped Research & Decision Log (Stored Locally + Synced)'),
-      el('h3', '', `Investment Decision Journal · ${sym}`)
-    );
-    card.append(head);
+    let rootEl;
+    let bodyTarget;
+    if (opts.collapsible) {
+      const { det, inner } = makeDepthCard({
+        eyebrow: 'Personal Decision Log',
+        title: `Investment Decision Journal · ${sym}`,
+        meta: metaTxt,
+        open: Boolean(opts.open)
+      });
+      rootEl = det;
+      bodyTarget = inner;
+    } else {
+      const card = el('div', 'vc-detail-card');
+      card.style.marginTop = '14px';
+      const head = el('div', 'vc-between');
+      head.append(el('div', '', ''), el('span', 'vc-badge', `${entries.length} logged`));
+      head.firstChild.append(
+        el('div', 'vc-eyebrow', 'Timestamped Research & Decision Log (Stored Locally + Synced)'),
+        el('h3', '', `Investment Decision Journal · ${sym}`)
+      );
+      card.append(head);
+      rootEl = card;
+      bodyTarget = card;
+    }
 
     // Inline Quick-Log Form (auto-stamps current date & price!)
     const form = el('div', 'vc-journal-form');
@@ -2063,7 +2152,7 @@
       }
     };
     form.append(catSel, textInp, bLog);
-    card.append(form);
+    bodyTarget.append(form);
 
     if (entries.length) {
       const list = el('div', 'vc-journal-list');
@@ -2094,19 +2183,19 @@
         row.append(rHead, el('p', 'vc-journal-text', item.text));
         list.append(row);
       });
-      card.append(list);
+      bodyTarget.append(list);
     } else {
-      card.append(
+      bodyTarget.append(
         el(
           'p',
           'vc-muted',
-          'No journal entries logged yet for this company. Every entry automatically records today’s date and share price so you can audit past decisions cleanly.'
+          'No journal entries logged yet. Every entry stamps today’s date and share price so you can audit past decisions cleanly.'
         )
       );
     }
 
-    container.append(card);
-    return card;
+    container.append(rootEl);
+    return rootEl;
   }
 
   // -------------------------------------------------------------------------
@@ -2119,7 +2208,10 @@
     const addJump = (label, node) => {
       const chip = el('button', 'vc-jump-chip', label);
       chip.type = 'button';
-      chip.onclick = () => node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      chip.onclick = () => {
+        if (node.tagName === 'DETAILS') node.open = true;
+        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
       jumpBar.append(chip);
     };
     content.append(jumpBar);
@@ -2178,12 +2270,14 @@
       acts.append(bAddNote, bFetchSec);
       fbCard.append(acts);
       content.append(fbCard);
+      const jCardFb = renderDecisionJournalCard(content, r, sym, { collapsible: true, open: false });
+      addJump('Journal', jCardFb);
       return;
     }
 
-    // 1. Fidelity-Style Company Overview, Metadata & Watchlist Thesis Role
+    // 1. Fidelity-Style Company Overview, Metadata & Watchlist Thesis Role (Top Level — Always Open)
     const profCard = el('div', 'vc-detail-card');
-    profCard.style.marginBottom = '14px';
+    profCard.style.marginBottom = '12px';
     addJump('Overview', profCard);
 
     const metaStrip = el('div', 'vc-prov-strip');
@@ -2222,38 +2316,106 @@
     }
     content.append(profCard);
 
-    // 2. Top-Line vs. Bottom-Line Segment Contribution Visual
+    // 2. Top-Line vs. Bottom-Line Segment Contribution Visual (Always Open)
+    const segs = Array.isArray(bp.segments) ? bp.segments : [];
     const mixCard = el('div', 'vc-detail-card');
-    mixCard.style.marginBottom = '14px';
+    mixCard.style.marginBottom = '12px';
     addJump('Segment Mix', mixCard);
     mixCard.append(
       el('div', 'vc-eyebrow', 'Revenue vs. Profit Engine Analysis'),
-      el('h3', '', `Segment Contribution Breakdown (${(bp.segments || []).length} Operating Units)`),
+      el('h3', '', `Segment Contribution Breakdown (${segs.length} Operating Units)`),
       el(
         'p',
         'vc-muted',
-        `Compares each segment’s share of consolidated top-line revenue against its share of segment operating profit / EBITDA (${bp.basis || 'latest reported mix'}).`
+        `Top-line revenue share vs. segment operating profit / EBITDA (${bp.basis || 'latest reported mix'}).`
       )
     );
     const mixMount = el('div');
-    C.renderSegmentMixChart(mixMount, bp.segments || [], { compact: false });
+    C.renderSegmentMixChart(mixMount, segs, { compact: false });
     mixCard.append(mixMount);
     content.append(mixCard);
 
-    // 3. Detailed Segment Economics Table + Mobile-Friendly Segment Breakdown Cards
-    const econCard = el('div', 'vc-detail-card');
-    econCard.style.marginBottom = '14px';
-    addJump('Segment Economics', econCard);
-    econCard.append(
-      el('div', 'vc-eyebrow', 'Unit-by-Unit Top Line, Bottom Line, Growth & Cost Drivers'),
-      el('h3', '', 'Segment Economics & Operating Drivers')
+    // 3. Key Fundamental Drivers & Business Model (Always Open)
+    const modelGrid = el('div', 'vc-detail-grid');
+    modelGrid.style.marginBottom = '12px';
+    addJump('Drivers & Model', modelGrid);
+
+    const drvCard = el('div', 'vc-detail-card');
+    drvCard.append(
+      el('div', 'vc-eyebrow', 'What Moves Intrinsic Value Over 2–5 Years'),
+      el('h3', '', 'Key Fundamental Drivers to Track')
     );
+    const ul = el('ul', 'vc-biz-driver-list');
+    for (const d of bp.keyDrivers || []) {
+      ul.append(el('li', '', d));
+    }
+    drvCard.append(ul);
 
-    const segs = Array.isArray(bp.segments) ? bp.segments : [];
-    const palette = C.SEGMENT_PALETTE || ['#12655d', '#1e3a5f', '#c5a059', '#3b7a57', '#6d5b97', '#b06d2c'];
+    if (r.note) {
+      const np = el('div', 'vc-callout-neutral');
+      np.style.marginTop = '10px';
+      np.append(el('strong', '', 'Your Personal Note: '), document.createTextNode(r.note));
+      drvCard.append(np);
+    }
 
-    // Structured Comparison Table (wrapped in .vc-table-scroll for 0 horizontal overflow on mobile)
+    const ctaRow = el('div', 'vc-row');
+    ctaRow.style.marginTop = '12px';
+    const bGoFin = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Valuation, Charts & Lab →');
+    bGoFin.type = 'button';
+    bGoFin.onclick = () => openCompanyDetail(sym, 'financials');
+    const bScoreThesis = el('button', 'vc-btn vc-btn-sm', 'Scorecard & Thesis');
+    bScoreThesis.type = 'button';
+    bScoreThesis.onclick = () => openScorecardThesisModal(sym);
+    const bEditNotes = el('button', 'vc-btn vc-btn-sm', 'Edit Notes');
+    bEditNotes.type = 'button';
+    bEditNotes.onclick = () => openEditRecordModal(sym);
+    ctaRow.append(bGoFin, bScoreThesis, bEditNotes);
+    drvCard.append(ctaRow);
+
+    const bmCard = el('div', 'vc-detail-card');
+    bmCard.append(
+      el('div', 'vc-eyebrow', 'How the Business Makes Money & Spends Capital'),
+      el('h3', '', 'Business Model & Cost Structure'),
+      (() => {
+        const p = el('p', '');
+        p.style.margin = '0 0 10px';
+        p.append(el('strong', '', 'Business Model: '), document.createTextNode(bp.businessModel || '—'));
+        return p;
+      })(),
+      (() => {
+        const p = el('p', '');
+        p.style.margin = '0 0 10px';
+        p.append(el('strong', '', 'Cost Structure & Capex: '), document.createTextNode(bp.costStructure || '—'));
+        return p;
+      })()
+    );
+    const quantStrip = el('div', 'vc-prov-strip');
+    if (r.marketCap) quantStrip.append(el('span', 'vc-badge', `Mkt Cap: ${r.currency} ${formatMcap(r.marketCap)}`));
+    if (r.growth != null) quantStrip.append(el('span', 'vc-badge', `Rev YoY: ${formatCell(r.growth, 'signedPct')}`));
+    if (r.margin != null) quantStrip.append(el('span', 'vc-badge', `Op Margin: ${formatCell(r.margin, 'pct')}`));
+    if (r.roic != null) quantStrip.append(el('span', 'vc-badge', `ROIC: ${formatCell(r.roic, 'pct')}`));
+    if (r.fcf != null) quantStrip.append(el('span', 'vc-badge', `FCF Yield: ${formatCell(r.fcf, 'pct')}`));
+    if (r.debt != null) quantStrip.append(el('span', 'vc-badge', `Debt/EBITDA: ${formatCell(r.debt, 'x')}`));
+    if (quantStrip.childNodes.length) bmCard.append(quantStrip);
+
+    modelGrid.append(drvCard, bmCard);
+    content.append(modelGrid);
+
+    // 4. Segment Economics Table + Unit Cards (1-Click Depth Card — open on desktop, collapsed on mobile)
     if (segs.length) {
+      const palette = C.SEGMENT_PALETTE || ['#12655d', '#1e3a5f', '#c5a059', '#3b7a57', '#6d5b97', '#b06d2c'];
+      const topSeg = segs.slice().sort((a, b) => (b.revenueSharePct || 0) - (a.revenueSharePct || 0))[0];
+      const econMeta = topSeg && typeof topSeg.revenueSharePct === 'number'
+        ? `${segs.length} units · Lead: ${topSeg.name} (${topSeg.revenueSharePct}% rev)`
+        : `${segs.length} operating units · Margin, growth & cost drivers`;
+      const { det: econDet, inner: econInner } = makeDepthCard({
+        eyebrow: 'Unit-by-Unit Economics',
+        title: 'Segment Economics & Operating Drivers',
+        meta: econMeta,
+        open: window.innerWidth > 720
+      });
+      addJump('Segment Econ', econDet);
+
       const segTbl = el('table', 'vc-mini-table vc-seg-table');
       segTbl.innerHTML =
         '<thead><tr><th>Segment</th><th>Rev Mix</th><th>Profit Mix</th><th>Margin Profile</th><th>Growth Trajectory</th><th>Primary Cost Drivers</th></tr></thead>';
@@ -2286,9 +2448,8 @@
       });
       const segScroll = el('div', 'vc-table-scroll');
       segScroll.append(segTbl);
-      econCard.append(segScroll);
+      econInner.append(segScroll);
 
-      // Detailed Readable Segment Cards Grid (especially clear on Android phones!)
       const segCardsGrid = el('div', 'vc-seg-cards-grid');
       segs.forEach((seg, idx) => {
         const sc = el('div', 'vc-seg-card');
@@ -2330,84 +2491,19 @@
         sc.append(scHead, descP, metaDl);
         segCardsGrid.append(sc);
       });
-      econCard.append(segCardsGrid);
-    }
-    content.append(econCard);
-
-    // 4. Business Model, Cost Structure & Key Fundamental Drivers (2-column grid)
-    const modelGrid = el('div', 'vc-detail-grid');
-    addJump('Model & Costs', modelGrid);
-
-    const bmCard = el('div', 'vc-detail-card');
-    bmCard.append(
-      el('div', 'vc-eyebrow', 'How the Business Makes Money & Spends Capital'),
-      el('h3', '', 'Business Model & Cost Structure'),
-      (() => {
-        const p = el('p', '');
-        p.style.margin = '0 0 10px';
-        p.append(el('strong', '', 'Business Model: '), document.createTextNode(bp.businessModel || '—'));
-        return p;
-      })(),
-      (() => {
-        const p = el('p', '');
-        p.style.margin = '0 0 10px';
-        p.append(el('strong', '', 'Cost Structure & Capex: '), document.createTextNode(bp.costStructure || '—'));
-        return p;
-      })()
-    );
-    // Live Quantitative Economics Strip from current record / SEC
-    const quantStrip = el('div', 'vc-prov-strip');
-    if (r.marketCap) quantStrip.append(el('span', 'vc-badge', `Mkt Cap: ${r.currency} ${formatMcap(r.marketCap)}`));
-    if (r.growth != null) quantStrip.append(el('span', 'vc-badge', `Rev YoY: ${formatCell(r.growth, 'signedPct')}`));
-    if (r.margin != null) quantStrip.append(el('span', 'vc-badge', `Op Margin: ${formatCell(r.margin, 'pct')}`));
-    if (r.roic != null) quantStrip.append(el('span', 'vc-badge', `ROIC: ${formatCell(r.roic, 'pct')}`));
-    if (r.fcf != null) quantStrip.append(el('span', 'vc-badge', `FCF Yield: ${formatCell(r.fcf, 'pct')}`));
-    if (r.debt != null) quantStrip.append(el('span', 'vc-badge', `Debt/EBITDA: ${formatCell(r.debt, 'x')}`));
-    if (quantStrip.childNodes.length) bmCard.append(quantStrip);
-
-    const drvCard = el('div', 'vc-detail-card');
-    drvCard.append(
-      el('div', 'vc-eyebrow', 'What Moves Intrinsic Value Over 2–5 Years'),
-      el('h3', '', 'Key Fundamental Drivers to Track')
-    );
-    const ul = el('ul', 'vc-biz-driver-list');
-    for (const d of bp.keyDrivers || []) {
-      ul.append(el('li', '', d));
-    }
-    drvCard.append(ul);
-
-    if (r.note) {
-      const np = el('div', 'vc-callout-neutral');
-      np.style.marginTop = '10px';
-      np.append(el('strong', '', 'Your Personal Note: '), document.createTextNode(r.note));
-      drvCard.append(np);
+      econInner.append(segCardsGrid);
+      content.append(econDet);
     }
 
-    const ctaRow = el('div', 'vc-row');
-    ctaRow.style.marginTop = '12px';
-    const bGoFin = el('button', 'vc-btn vc-btn-primary vc-btn-sm', 'Open Valuation, Charts & Scenario Lab →');
-    bGoFin.type = 'button';
-    bGoFin.onclick = () => openCompanyDetail(sym, 'financials');
-    const bScoreThesis = el('button', 'vc-btn vc-btn-sm', 'Scorecard & Thesis');
-    bScoreThesis.type = 'button';
-    bScoreThesis.onclick = () => openScorecardThesisModal(sym);
-    const bEditNotes = el('button', 'vc-btn vc-btn-sm', 'Edit Notes');
-    bEditNotes.type = 'button';
-    bEditNotes.onclick = () => openEditRecordModal(sym);
-    ctaRow.append(bGoFin, bScoreThesis, bEditNotes);
-    drvCard.append(ctaRow);
-
-    modelGrid.append(bmCard, drvCard);
-    content.append(modelGrid);
-
-    // 5. Imported Deep Dive Moat / Risks / Opposing Thesis (when available)
+    // 5. Imported Deep Dive Moat / Risks / Opposing Thesis (1-Click Depth Card)
     if (Array.isArray(q.dive) && q.dive.length) {
-      const diveCard = el('div', 'vc-detail-card');
-      addJump('Deep Dive', diveCard);
-      diveCard.append(
-        el('div', 'vc-eyebrow', `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'} (Imported Judgment)`),
-        el('h3', '', 'Competitive Moat, Catalysts, Risks & Opposing Thesis')
-      );
+      const { det: diveDet, inner: diveInner } = makeDepthCard({
+        eyebrow: `Imported Deep Dive · ${q.detailDate || q.date || 'Dated Snapshot'}`,
+        title: 'Competitive Moat, Catalysts, Risks & Opposing Thesis',
+        meta: `${q.dive.length} sections`,
+        open: false
+      });
+      addJump('Deep Dive', diveDet);
       for (const [secTitle, secBody] of q.dive) {
         const det = el('details');
         det.open = /moat|segment|catalyst|risk|opposing|bull|bear/i.test(secTitle);
@@ -2416,12 +2512,13 @@
         sum.style.fontWeight = '600';
         sum.style.cursor = 'pointer';
         det.append(sum, el('p', 'vc-muted', secBody));
-        diveCard.append(det);
+        diveInner.append(det);
       }
-      content.append(diveCard);
+      content.append(diveDet);
     }
 
-    const jCardBiz = renderDecisionJournalCard(content, r, sym);
+    // 6. Investment Decision Journal (1-Click Depth Card)
+    const jCardBiz = renderDecisionJournalCard(content, r, sym, { collapsible: true, open: false });
     addJump('Journal', jCardBiz);
   }
 
@@ -2486,7 +2583,7 @@
     };
     topRow.append(hLeft, bClose);
 
-    // Drawer Page Mode Switcher: [ Business & Segments ] | [ Financials & Lab ]
+    // Drawer Page Mode Switcher: [ Business & Segs ] | [ Financials & Lab ]
     const modeBar = el('div', 'vc-detail-mode-tabs');
     modeBar.setAttribute('role', 'tablist');
     modeBar.setAttribute('aria-label', 'Company page mode');
@@ -2567,28 +2664,63 @@
     const addJump = (label, node) => {
       const chip = el('button', 'vc-jump-chip', label);
       chip.type = 'button';
-      chip.onclick = () => node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      chip.onclick = () => {
+        if (node.tagName === 'DETAILS') node.open = true;
+        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
       jumpBar.append(chip);
     };
     content.append(jumpBar);
 
-    // 1. Price vs Earnings, Provenance Strip & Deterministic Summary
+    // =========================================================================
+    // TOP LEVEL (Always Visible): Brief + Charts + Viden Score & Buy Zones
+    // =========================================================================
+
+    // 1. Concise Research Brief + Valuation/Estimate Signal + 1-Click Provenance
     const summaryCard = el('div', 'vc-detail-card');
     addJump('Brief', summaryCard);
-    summaryCard.style.marginBottom = '14px';
+    summaryCard.style.marginBottom = '12px';
     summaryCard.append(
-      el('div', 'vc-eyebrow', 'Deterministic Zero-Cost Research Brief (No LLM)'),
+      el('div', 'vc-eyebrow', 'Research Brief · Valuation & Estimate Signal'),
       el('p', '', M.generateDeterministicSummary(r))
     );
-    const q3Box = el('div', '');
-    q3Box.style.marginTop = '8px';
+    const q3Box = el('div', 'vc-brief-signal');
     q3Box.append(
-      el('span', 'vc-badge ' + (r.moveInfo.estimateSignal === 'deteriorating' ? 'vc-badge-bad' : r.moveInfo.estimateSignal === 'improving' ? 'vc-badge-good' : ''), `Estimate Signal: ${r.moveInfo.estimateSignal}`),
+      el(
+        'span',
+        'vc-badge ' + (r.moveInfo.estimateSignal === 'deteriorating' ? 'vc-badge-bad' : r.moveInfo.estimateSignal === 'improving' ? 'vc-badge-good' : ''),
+        `Estimate Signal: ${r.moveInfo.estimateSignal}`
+      ),
       document.createTextNode(' ' + r.moveInfo.valuationDriver + ' ' + r.moveInfo.estimateNote)
     );
+    if (r.earningsDate) {
+      q3Box.append(document.createTextNode(' '), el('span', 'vc-badge vc-badge-good', `Next Earnings: ${r.earningsDate}`));
+    }
+    if (r.athInvalidated) {
+      q3Box.append(document.createTextNode(' '), el('span', 'vc-badge vc-badge-bad', 'Imported ATH exceeded'));
+    }
+    if (r.splitWarning) {
+      q3Box.append(document.createTextNode(' '), el('span', 'vc-badge vc-badge-bad', r.splitWarning));
+    }
     summaryCard.append(q3Box);
 
-    // Per-Field Provenance & Data Quality Strip
+    if (r.note) {
+      const np = el('p', '');
+      np.style.margin = '8px 0 0';
+      np.append(el('strong', '', 'Personal Note: '), document.createTextNode(r.note));
+      summaryCard.append(np);
+    }
+
+    // Tuck secondary provenance badges into a sleek 1-click inline drawer
+    const provDet = el('details', 'vc-inline-prov');
+    const isStale = Boolean(r.asOf && isStaleDate(r.asOf, 45));
+    provDet.append(
+      el(
+        'summary',
+        '',
+        `Data Provenance & Coverage · ${r.scoreInfo.coveragePct}% coverage · Price ${r.date || 'n/a'}${isStale ? ' · Stale metrics' : ''}`
+      )
+    );
     const provStrip = el('div', 'vc-prov-strip');
     provStrip.append(
       el('span', 'vc-badge', `Price: ${r.priceSource || 'Import'} (${r.date || 'n/a'} · Reported)`),
@@ -2598,26 +2730,11 @@
     if (r.retrievedAt) {
       provStrip.append(el('span', 'vc-badge', `Retrieved: ${String(r.retrievedAt).slice(0, 16).replace('T', ' ')} UTC`));
     }
-    if (r.asOf && isStaleDate(r.asOf, 45)) {
+    if (isStale) {
       provStrip.append(el('span', 'vc-badge vc-badge-warn', 'Stale fundamentals (>45d)'));
     }
-    if (r.athInvalidated) {
-      provStrip.append(el('span', 'vc-badge vc-badge-bad', 'Imported ATH exceeded — re-verify'));
-    }
-    if (r.splitWarning) {
-      provStrip.append(el('span', 'vc-badge vc-badge-bad', r.splitWarning));
-    }
-    if (r.earningsDate) {
-      provStrip.append(el('span', 'vc-badge vc-badge-good', `Earnings: ${r.earningsDate} (Manual/Import)`));
-    }
-    summaryCard.append(provStrip);
-
-    if (r.note) {
-      const np = el('p', '');
-      np.style.marginTop = '8px';
-      np.append(el('strong', '', 'Personal Note (Manual): '), document.createTextNode(r.note));
-      summaryCard.append(np);
-    }
+    provDet.append(provStrip);
+    summaryCard.append(provDet);
     content.append(summaryCard);
 
     // 2. Price Chart (with optional Median / ±1σ P/E Channel) + Quarterly Rolling P/E Bands & Peak-Cycle Check
@@ -2627,6 +2744,7 @@
       r.sec && r.sec.quarterlyTtmHistory
     );
     const chartGrid = el('div', 'vc-detail-grid');
+    chartGrid.style.marginBottom = '12px';
     addJump('Charts', chartGrid);
     const pCard = el('div', 'vc-detail-card');
     const pHead = el('div', 'vc-between');
@@ -2675,7 +2793,6 @@
     C.renderValuationBandsChart(vChart, peStats, r.pe, r.pe5);
     vCard.append(vChart);
 
-    // Peak-Cycle / Normalized-Margin P/E Check (#1)
     const cycle = M.computePeakCycleCheck(r);
     if (cycle && cycle.available) {
       const cCls =
@@ -2691,123 +2808,11 @@
     chartGrid.append(pCard, vCard);
     content.append(chartGrid);
 
-    // 2b. Technicals, 52-Week Range & Period Returns Card
-    const techCard = el('div', 'vc-detail-card');
-    techCard.style.marginBottom = '14px';
-    techCard.append(el('h3', '', 'Technical Indicators, 52-Week Range & Period Returns (Calculated)'));
-    const pos52 = M.computeRange52wPositionPct(r.price, r.low52, r.high52);
-    if (pos52 !== null) {
-      const rw = el('div', 'vc-range-wrap');
-      const rHead = el('div', 'vc-between');
-      rHead.style.fontSize = '12px';
-      rHead.append(
-        el('span', 'vc-muted', `52W Low: ${r.currency} ${r.low52.toFixed(2)}`),
-        el('strong', '', `52-Week Position: ${pos52}%`),
-        el('span', 'vc-muted', `52W High: ${r.currency} ${r.high52.toFixed(2)}`)
-      );
-      const track = el('div', 'vc-range-track');
-      const fill = el('div', 'vc-range-fill');
-      fill.style.width = `${Math.max(0, Math.min(100, pos52))}%`;
-      const dot = el('div', 'vc-range-dot');
-      dot.style.left = `${Math.max(0, Math.min(100, pos52))}%`;
-      track.append(fill, dot);
-      rw.append(rHead, track);
-      techCard.append(rw);
-    }
-    const techGrid = el('div', 'vc-tech-grid');
-    const techCells = [
-      ['SMA 20 / 50', `${r.ma20 != null ? r.ma20.toFixed(1) : '—'} / ${r.ma50 != null ? r.ma50.toFixed(1) : '—'}`],
-      ['SMA 100 / 200', `${r.ma100 != null ? r.ma100.toFixed(1) : '—'} / ${r.ma200 != null ? r.ma200.toFixed(1) : '—'}`],
-      ['Wilder RSI-14', r.rsi != null ? r.rsi.toFixed(1) : '—'],
-      ['MACD (12/26/9)', r.macd ? `${r.macd.macdLine.toFixed(2)} / ${r.macd.signalLine.toFixed(2)} (${r.macd.histogram >= 0 ? '+' : ''}${r.macd.histogram.toFixed(2)})` : '—'],
-      ['Bollinger %B', r.bollinger ? `${r.bollinger.percentB}% (BW ${r.bollinger.bandwidthPct}%)` : '—'],
-      ['Rel Vol (20D)', r.relVol != null ? `${r.relVol.toFixed(2)}x` : '—'],
-      ['Market Cap', r.marketCap ? `${r.currency} ${formatMcap(r.marketCap)}` : '—'],
-      ['Price / FCF', r.priceFcf != null ? `${r.priceFcf.toFixed(1)}x` : '—'],
-      ['1W / 1M Ret', `${formatCell(r.returns?.w1, 'signedPct')} / ${formatCell(r.returns?.m1, 'signedPct')}`],
-      ['3M / 6M Ret', `${formatCell(r.returns?.m3, 'signedPct')} / ${formatCell(r.returns?.m6, 'signedPct')}`],
-      ['YTD / 1Y Ret', `${formatCell(r.returns?.ytd, 'signedPct')} / ${formatCell(r.returns?.y1, 'signedPct')}`],
-      ['Win Max DD', formatCell(r.maxDd, 'signedPct')]
-    ];
-    for (const [lbl, val] of techCells) {
-      const c = el('div', 'vc-tech-cell');
-      c.append(el('small', '', lbl), el('strong', '', val));
-      techGrid.append(c);
-    }
-    techCard.append(techGrid);
-    content.append(techCard);
-
-    // 2c. Relative Strength, Beta & Volatility vs. SPY & Sector ETF (#3)
-    const sectorBench = M.pickSectorBenchmark(r.theme || r.sector);
-    const rsSpy = benchmarkCache.SPY ? M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache.SPY, 'SPY') : null;
-    const rsSector =
-      sectorBench !== 'SPY' && benchmarkCache[sectorBench]
-        ? M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache[sectorBench], sectorBench)
-        : null;
-    const rsCard = el('div', 'vc-detail-card');
-    rsCard.style.marginBottom = '14px';
-    addJump('Rel Strength', rsCard);
-    const rsHead = el('div', 'vc-between');
-    rsHead.append(el('h3', '', `Relative Strength, Beta & Volatility vs. SPY${sectorBench !== 'SPY' ? ` & ${sectorBench}` : ''}`));
-    if (!rsSpy || !rsSpy.available) {
-      const bLoadBench = el('button', 'vc-btn vc-btn-sm', 'Load Benchmarks (SPY/XLU/XLI/SMH)');
-      bLoadBench.type = 'button';
-      bLoadBench.onclick = async () => {
-        bLoadBench.disabled = true;
-        bLoadBench.textContent = 'Loading...';
-        await loadBenchmarks(false);
-        if (activeDetailSymbol === sym) openCompanyDetail(sym);
-      };
-      rsHead.append(bLoadBench);
-    }
-    rsCard.append(rsHead);
-
-    const activeRsList = [rsSpy, rsSector].filter((x) => x && x.available);
-    if (activeRsList.length) {
-      const lead = rsSector && rsSector.available ? rsSector : rsSpy;
-      const diagCls = lead.tone === 'warn' ? 'vc-callout-peak' : lead.tone === 'good' ? 'vc-callout-trough' : 'vc-callout-neutral';
-      const diag = el('div', diagCls);
-      diag.style.marginBottom = '10px';
-      diag.append(el('strong', '', 'Pullback Diagnostic: '), document.createTextNode(lead.diagnostic));
-      rsCard.append(diag);
-
-      const rsTbl = el('table', 'vc-mini-table');
-      rsTbl.innerHTML = '<thead><tr><th>Benchmark</th><th>1M Alpha</th><th>3M Alpha</th><th>6M Alpha</th><th>1Y Alpha</th><th>Beta</th><th>Ann Vol</th><th>Corr (r)</th><th>Overlap</th></tr></thead>';
-      const rtb = rsTbl.createTBody();
-      for (const rs of activeRsList) {
-        const tr = rtb.insertRow();
-        const fmtA = (h) => (h ? `${h.alphaPct > 0 ? '+' : ''}${h.alphaPct.toFixed(1)}%` : '—');
-        tr.append(
-          el('td', '', rs.benchmark),
-          el('td', rs.horizons.m1 ? (rs.horizons.m1.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m1)),
-          el('td', rs.horizons.m3 ? (rs.horizons.m3.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m3)),
-          el('td', rs.horizons.m6 ? (rs.horizons.m6.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m6)),
-          el('td', rs.horizons.y1 ? (rs.horizons.y1.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.y1)),
-          el('td', '', rs.beta != null ? rs.beta.toFixed(2) : '—'),
-          el('td', '', rs.volatilityPct != null ? `${rs.volatilityPct.toFixed(1)}%` : '—'),
-          el('td', '', rs.correlation != null ? rs.correlation.toFixed(2) : '—'),
-          el('td', '', `${rs.overlapDays}d`)
-        );
-      }
-      const rsWrap = el('div', 'vc-table-scroll');
-      rsWrap.append(rsTbl);
-      rsCard.append(rsWrap);
-    } else {
-      rsCard.append(
-        el(
-          'p',
-          'vc-muted',
-          'Click "Load Benchmarks" to align daily returns against SPY, XLU (Utilities), XLI (Industrials/Grid), and SMH (Semis) on overlapping trading sessions.'
-        )
-      );
-    }
-    content.append(rsCard);
-
-    // 3. Viden Score Breakdown + Entry Zones + Growth-at-Discount Audit
+    // 3. Viden Score Breakdown + Clean Buy Zones Card (Always Visible)
     const analyticsGrid = el('div', 'vc-detail-grid');
+    analyticsGrid.style.marginBottom = '12px';
     addJump('Score & Zones', analyticsGrid);
 
-    // Score card
     const scCard = el('div', 'vc-detail-card');
     scCard.append(
       el(
@@ -2815,7 +2820,7 @@
         '',
         r.scoreInfo.withheld
           ? `Viden Score: Withheld (${r.scoreInfo.coveragePct}% coverage)`
-          : `Viden Score: ${r.scoreInfo.score} / 100 (${r.scoreInfo.coveragePct}% coverage · ${r.scoreInfo.sectorProfile})`
+          : `Viden Score: ${r.scoreInfo.score} / 100 (${r.scoreInfo.sectorProfile})`
       )
     );
     if (r.scoreInfo.withheld) {
@@ -2838,10 +2843,9 @@
       scCard.append(rowDiv);
     }
 
-    // Entry Zones & Growth-at-Discount card
     const zCard = el('div', 'vc-detail-card');
-    zCard.append(el('h3', '', 'Entry Zones (Immutable Snapshot vs Live Reference)'));
     zCard.append(
+      el('h3', '', 'Entry Zones (Snapshot vs. Live Reference)'),
       el('p', 'vc-muted', `Imported Snapshot (${q.date || 'n/a'}): Initial ${q.initial || '—'} · Aggressive ${q.aggressive || '—'}`),
       el(
         'p',
@@ -2857,7 +2861,178 @@
     if (r.zonesInfo.missing.length) {
       zCard.append(el('p', 'vc-muted', 'Missing anchors: ' + r.zonesInfo.missing.join(', ')));
     }
-    zCard.append(el('h3', '', `Growth at a Discount Audit (${r.gadInfo.passedCount}/${r.gadInfo.totalChecks})`));
+    const zQuick = el('div', 'vc-prov-strip');
+    zQuick.style.marginTop = '10px';
+    zQuick.append(
+      el(
+        'span',
+        'vc-badge ' + (r.gadInfo.passed ? 'vc-badge-good' : r.gadInfo.passedCount >= 6 ? 'vc-badge-warn' : ''),
+        `Growth at a Discount: ${r.gadInfo.passedCount}/${r.gadInfo.totalChecks} checks`
+      )
+    );
+    if (r.target != null) {
+      zQuick.append(el('span', 'vc-badge', `Personal Target: ${r.currency} ${Number(r.target).toFixed(2)}`));
+    }
+    if (r.rsi != null) {
+      zQuick.append(el('span', 'vc-badge', `RSI-14: ${r.rsi.toFixed(1)}`));
+    }
+    if (r.vs200 != null) {
+      zQuick.append(el('span', 'vc-badge', `vs 200D: ${r.vs200 > 0 ? '+' : ''}${r.vs200.toFixed(1)}%`));
+    }
+    zCard.append(zQuick);
+    analyticsGrid.append(scCard, zCard);
+    content.append(analyticsGrid);
+
+    // =========================================================================
+    // 1-CLICK DEPTH SECTIONS (Collapsed with Live Headline Summaries)
+    // =========================================================================
+
+    // Depth 1: Scenario Lab, FY2030 Cases, DCF & Reverse DCF (Answers Q4!)
+    const impScen = Array.isArray(q.scenarios) ? q.scenarios : [];
+    const baseCase = impScen.find((sc) => /base/i.test(String(sc[0] || ''))) || impScen[0];
+    const scenMeta = impScen.length
+      ? `${impScen.length} FY2030 cases${baseCase && baseCase[5] != null ? ` · ${baseCase[0]}: ${r.currency} ${Number(baseCase[5]).toFixed(2)}` : ''}`
+      : 'Interactive Exit P/E, DCF & Reverse DCF';
+    const { det: labDet, inner: labInner } = makeDepthCard({
+      eyebrow: 'Question 4 · Implied Assumptions',
+      title: 'Scenario Lab, FY2030 Cases, DCF & Reverse DCF',
+      meta: scenMeta,
+      open: false
+    });
+    addJump('Scenario Lab', labDet);
+    renderScenarioLabSection(labInner, r);
+    content.append(labDet);
+
+    // Depth 2: Technicals, 52W Range & Relative Strength vs. SPY / Sector ETF
+    const pos52 = M.computeRange52wPositionPct(r.price, r.low52, r.high52);
+    const sectorBench = M.pickSectorBenchmark(r.theme || r.sector);
+    const rsSpy = benchmarkCache.SPY ? M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache.SPY, 'SPY') : null;
+    const rsSector =
+      sectorBench !== 'SPY' && benchmarkCache[sectorBench]
+        ? M.computeRelativeStrengthAndRisk(r.ohlcv, benchmarkCache[sectorBench], sectorBench)
+        : null;
+    const techSummaryParts = [
+      r.rsi != null ? `RSI ${r.rsi.toFixed(1)}` : null,
+      pos52 != null ? `52W ${pos52}%` : null,
+      r.vs200 != null ? `${r.vs200 > 0 ? '+' : ''}${r.vs200.toFixed(1)}% vs 200D` : null,
+      rsSpy && rsSpy.available && rsSpy.beta != null ? `Beta ${rsSpy.beta.toFixed(2)}` : null
+    ].filter(Boolean);
+    const { det: techDet, inner: techInner } = makeDepthCard({
+      eyebrow: 'Price Action & Risk',
+      title: `Technicals, 52W Range & Relative Strength vs. SPY${sectorBench !== 'SPY' ? ` / ${sectorBench}` : ''}`,
+      meta: techSummaryParts.join(' · ') || 'Moving averages, MACD, returns & beta',
+      open: false
+    });
+    addJump('Technicals', techDet);
+
+    if (pos52 !== null) {
+      const rw = el('div', 'vc-range-wrap');
+      const rHead = el('div', 'vc-between');
+      rHead.style.fontSize = '12px';
+      rHead.append(
+        el('span', 'vc-muted', `52W Low: ${r.currency} ${r.low52.toFixed(2)}`),
+        el('strong', '', `52-Week Position: ${pos52}%`),
+        el('span', 'vc-muted', `52W High: ${r.currency} ${r.high52.toFixed(2)}`)
+      );
+      const track = el('div', 'vc-range-track');
+      const fill = el('div', 'vc-range-fill');
+      fill.style.width = `${Math.max(0, Math.min(100, pos52))}%`;
+      const dot = el('div', 'vc-range-dot');
+      dot.style.left = `${Math.max(0, Math.min(100, pos52))}%`;
+      track.append(fill, dot);
+      rw.append(rHead, track);
+      techInner.append(rw);
+    }
+    const techGrid = el('div', 'vc-tech-grid');
+    const techCells = [
+      ['SMA 20 / 50', `${r.ma20 != null ? r.ma20.toFixed(1) : '—'} / ${r.ma50 != null ? r.ma50.toFixed(1) : '—'}`],
+      ['SMA 100 / 200', `${r.ma100 != null ? r.ma100.toFixed(1) : '—'} / ${r.ma200 != null ? r.ma200.toFixed(1) : '—'}`],
+      ['Wilder RSI-14', r.rsi != null ? r.rsi.toFixed(1) : '—'],
+      ['MACD (12/26/9)', r.macd ? `${r.macd.macdLine.toFixed(2)} / ${r.macd.signalLine.toFixed(2)} (${r.macd.histogram >= 0 ? '+' : ''}${r.macd.histogram.toFixed(2)})` : '—'],
+      ['Bollinger %B', r.bollinger ? `${r.bollinger.percentB}% (BW ${r.bollinger.bandwidthPct}%)` : '—'],
+      ['Rel Vol (20D)', r.relVol != null ? `${r.relVol.toFixed(2)}x` : '—'],
+      ['Market Cap', r.marketCap ? `${r.currency} ${formatMcap(r.marketCap)}` : '—'],
+      ['Price / FCF', r.priceFcf != null ? `${r.priceFcf.toFixed(1)}x` : '—'],
+      ['1W / 1M Ret', `${formatCell(r.returns?.w1, 'signedPct')} / ${formatCell(r.returns?.m1, 'signedPct')}`],
+      ['3M / 6M Ret', `${formatCell(r.returns?.m3, 'signedPct')} / ${formatCell(r.returns?.m6, 'signedPct')}`],
+      ['YTD / 1Y Ret', `${formatCell(r.returns?.ytd, 'signedPct')} / ${formatCell(r.returns?.y1, 'signedPct')}`],
+      ['Win Max DD', formatCell(r.maxDd, 'signedPct')]
+    ];
+    for (const [lbl, val] of techCells) {
+      const c = el('div', 'vc-tech-cell');
+      c.append(el('small', '', lbl), el('strong', '', val));
+      techGrid.append(c);
+    }
+    techInner.append(techGrid);
+
+    // Relative Strength & Beta Sub-block inside Technicals Depth Card
+    const rsSection = el('div', 'vc-depth-sub');
+    const rsHead = el('div', 'vc-between');
+    rsHead.append(el('h4', 'vc-depth-subhead', `Relative Strength, Beta & Volatility vs. SPY${sectorBench !== 'SPY' ? ` & ${sectorBench}` : ''}`));
+    if (!rsSpy || !rsSpy.available) {
+      const bLoadBench = el('button', 'vc-btn vc-btn-sm', 'Load Benchmarks (SPY/XLU/XLI/SMH)');
+      bLoadBench.type = 'button';
+      bLoadBench.onclick = async () => {
+        bLoadBench.disabled = true;
+        bLoadBench.textContent = 'Loading...';
+        await loadBenchmarks(false);
+        if (activeDetailSymbol === sym) openCompanyDetail(sym, 'financials');
+      };
+      rsHead.append(bLoadBench);
+    }
+    rsSection.append(rsHead);
+    const activeRsList = [rsSpy, rsSector].filter((x) => x && x.available);
+    if (activeRsList.length) {
+      const lead = rsSector && rsSector.available ? rsSector : rsSpy;
+      const diagCls = lead.tone === 'warn' ? 'vc-callout-peak' : lead.tone === 'good' ? 'vc-callout-trough' : 'vc-callout-neutral';
+      const diag = el('div', diagCls);
+      diag.style.marginBottom = '10px';
+      diag.append(el('strong', '', 'Pullback Diagnostic: '), document.createTextNode(lead.diagnostic));
+      rsSection.append(diag);
+
+      const rsTbl = el('table', 'vc-mini-table');
+      rsTbl.innerHTML = '<thead><tr><th>Benchmark</th><th>1M Alpha</th><th>3M Alpha</th><th>6M Alpha</th><th>1Y Alpha</th><th>Beta</th><th>Ann Vol</th><th>Corr (r)</th><th>Overlap</th></tr></thead>';
+      const rtb = rsTbl.createTBody();
+      for (const rs of activeRsList) {
+        const tr = rtb.insertRow();
+        const fmtA = (h) => (h ? `${h.alphaPct > 0 ? '+' : ''}${h.alphaPct.toFixed(1)}%` : '—');
+        tr.append(
+          el('td', '', rs.benchmark),
+          el('td', rs.horizons.m1 ? (rs.horizons.m1.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m1)),
+          el('td', rs.horizons.m3 ? (rs.horizons.m3.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m3)),
+          el('td', rs.horizons.m6 ? (rs.horizons.m6.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.m6)),
+          el('td', rs.horizons.y1 ? (rs.horizons.y1.alphaPct >= 0 ? 'vc-num-good' : 'vc-num-bad') : '', fmtA(rs.horizons.y1)),
+          el('td', '', rs.beta != null ? rs.beta.toFixed(2) : '—'),
+          el('td', '', rs.volatilityPct != null ? `${rs.volatilityPct.toFixed(1)}%` : '—'),
+          el('td', '', rs.correlation != null ? rs.correlation.toFixed(2) : '—'),
+          el('td', '', `${rs.overlapDays}d`)
+        );
+      }
+      const rsWrap = el('div', 'vc-table-scroll');
+      rsWrap.append(rsTbl);
+      rsSection.append(rsWrap);
+    } else {
+      rsSection.append(
+        el('p', 'vc-muted', 'Load SPY, XLU, XLI, and SMH benchmarks to align daily returns and measure alpha, beta, and volatility.')
+      );
+    }
+    techInner.append(rsSection);
+    content.append(techDet);
+
+    // Depth 3: Growth at a Discount Audit & SEC EDGAR Earnings Forensics
+    const secLoaded = Boolean(r.sec && r.sec.available);
+    const auditMeta = `G@D ${r.gadInfo.passedCount}/${r.gadInfo.totalChecks} · ${
+      secLoaded ? `SEC Filed ${r.sec.latestFiledDate || 'Loaded'}` : 'SEC Not Loaded'
+    }`;
+    const { det: auditDet, inner: auditInner } = makeDepthCard({
+      eyebrow: 'Screen Audit & Official Filings',
+      title: 'Growth at a Discount Audit & SEC EDGAR Forensics',
+      meta: auditMeta,
+      open: false
+    });
+    addJump('Audit & SEC', auditDet);
+
+    auditInner.append(el('h4', 'vc-depth-subhead', `Growth at a Discount Audit (${r.gadInfo.passedCount}/${r.gadInfo.totalChecks} checks)`));
     const gadTbl = el('table', 'vc-mini-table');
     const gtb = gadTbl.createTBody();
     for (const chk of r.gadInfo.checks) {
@@ -2875,128 +3050,147 @@
     }
     const gadWrap = el('div', 'vc-table-scroll');
     gadWrap.append(gadTbl);
-    zCard.append(gadWrap);
-    analyticsGrid.append(scCard, zCard);
-    content.append(analyticsGrid);
+    auditInner.append(gadWrap);
 
-    // 4. SEC EDGAR Earnings Quality, Forensics & Reported Filings (#2 & #6)
-    if (r.sec) {
-      const secCard = el('div', 'vc-detail-card');
-      secCard.style.marginBottom = '14px';
-      addJump('SEC Forensics', secCard);
-      secCard.append(el('h3', '', `SEC EDGAR Earnings Quality, Forensics & Filings (${r.sec.entityName || sym})`));
-      if (!r.sec.available) {
-        secCard.append(el('p', 'vc-muted', r.sec.reason || 'SEC EDGAR facts unavailable for this listing.'));
-      } else {
-        const ttm = r.sec.ttm || {};
-        const bs = r.sec.balanceSheet || {};
-        const fq = M.computeForensicsQuality(r);
-        const fmtB = (v) => (typeof v === 'number' ? `${v < 0 ? '-' : ''}$${(Math.abs(v) / 1e9).toFixed(2)}B` : '—');
-        secCard.append(
-          el(
-            'p',
-            'vc-muted',
-            `As-of Period: ${r.sec.asOfPeriod || '—'} · Latest Filed: ${r.sec.latestFiledDate || '—'} · Method: ${ttm.periodMethod || '—'} · Currency: ${r.sec.currency || 'USD'}`
-          )
-        );
-
-        // Deterministic Quality Flags
-        if (fq.available && fq.flags.length) {
-          const fBar = el('div', 'vc-forensics-flags');
-          for (const fl of fq.flags) {
-            const cls = fl.severity === 'good' ? 'vc-badge-good' : fl.severity === 'bad' ? 'vc-badge-bad' : 'vc-badge-warn';
-            fBar.append(el('span', `vc-badge ${cls}`, fl.label));
-          }
-          secCard.append(fBar);
-        }
-
-        // Forensics & Cash Quality Grid
-        const fGrid = el('div', 'vc-tech-grid');
-        const fCells = [
-          ['TTM Revenue', `${fmtB(ttm.revenue)} (${ttm.revenueYoYPct != null ? (ttm.revenueYoYPct > 0 ? '+' : '') + ttm.revenueYoYPct + '%' : '—'})`],
-          ['TTM FCF / Diluted EPS', `${fmtB(ttm.fcf)} / ${ttm.epsDiluted != null ? ttm.epsDiluted.toFixed(2) : '—'}`],
-          ['FCF / Net Income', fq.fcfConversionPct != null ? `${fq.fcfConversionPct}%` : '—'],
-          ['SBC (% Rev / % FCF)', `${fq.sbcPctRevenue != null ? fq.sbcPctRevenue + '%' : '—'} / ${fq.sbcPctFcf != null ? fq.sbcPctFcf + '%' : '—'}`],
-          ['True FCF (ex-SBC)', fq.trueFcfExSbc != null ? `${fmtB(fq.trueFcfExSbc)}${fq.trueFcfYieldPct != null ? ' (' + fq.trueFcfYieldPct + '% yld)' : ''}` : '—'],
-          ['Share Count CAGR', fq.shareCountCagrPct != null ? `${fq.shareCountCagrPct > 0 ? '+' : ''}${fq.shareCountCagrPct}%/yr (${fq.shareCountSpanYears || '?'}Y)` : '—'],
-          ['Gross / Op / Net Margin', `${fq.grossMarginPct != null ? fq.grossMarginPct + '%' : '—'} / ${fq.operatingMarginPct != null ? fq.operatingMarginPct + '%' : '—'} / ${fq.netMarginPct != null ? fq.netMarginPct + '%' : '—'}`],
-          ['Net Debt / Int Cov', `${fmtB(fq.netDebt)} / ${fq.interestCoverage != null ? fq.interestCoverage + 'x' : '—'}`]
-        ];
-        for (const [lbl, val] of fCells) {
-          const c = el('div', 'vc-tech-cell');
-          c.append(el('small', '', lbl), el('strong', '', val));
-          fGrid.append(c);
-        }
-        secCard.append(fGrid);
-
-        // 5-Year Margin & Share Trajectory Table
-        if (Array.isArray(r.sec.annualHistory) && r.sec.annualHistory.length >= 2) {
-          const histDet = el('details', 'vc-chart-table-wrap');
-          histDet.open = true;
-          histDet.append(el('summary', '', `Multi-Year Margin, SBC & Share Trajectory (${r.sec.annualHistory.length} fiscal years · SEC 10-K)`));
-          const hTbl = el('table', 'vc-mini-table');
-          hTbl.innerHTML = '<thead><tr><th>FY</th><th>Revenue</th><th>Gross %</th><th>Op %</th><th>Net %</th><th>FCF</th><th>SBC</th><th>Diluted Shs</th></tr></thead>';
-          const htb = hTbl.createTBody();
-          for (const fy of r.sec.annualHistory) {
-            const tr = htb.insertRow();
-            tr.append(
-              el('td', '', `FY${fy.fiscalYear}`),
-              el('td', '', fmtB(fy.revenue)),
-              el('td', '', fy.grossMarginPct != null ? `${fy.grossMarginPct}%` : '—'),
-              el('td', '', fy.operatingMarginPct != null ? `${fy.operatingMarginPct}%` : '—'),
-              el('td', '', fy.netMarginPct != null ? `${fy.netMarginPct}%` : '—'),
-              el('td', '', fmtB(fy.fcf)),
-              el('td', '', fmtB(fy.sbc)),
-              el('td', '', fy.dilutedShares ? `${(fy.dilutedShares / 1e6).toFixed(1)}M` : '—')
-            );
-          }
-          const hWrap = el('div', 'vc-table-scroll');
-          hWrap.append(hTbl);
-          histDet.append(hWrap);
-          secCard.append(histDet);
-        }
-
-        // Direct SEC Filings (Recent 10-K / 10-Q / 8-K submissions + XBRL filings)
-        const filingLinks =
-          Array.isArray(r.sec.recentFilings) && r.sec.recentFilings.length
-            ? r.sec.recentFilings
-            : Array.isArray(r.sec.filings)
-              ? r.sec.filings
-              : [];
-        if (filingLinks.length) {
-          const fRow = el('div', 'vc-row');
-          fRow.style.marginTop = '10px';
-          fRow.append(el('span', 'vc-eyebrow', 'Direct SEC Filings:'));
-          for (const f of filingLinks.slice(0, 6)) {
-            const isEarnings8k = f.form === '8-K' && Array.isArray(f.items) && f.items.includes('2.02');
-            const label = isEarnings8k ? `8-K 2.02 (${f.filed}) ↗` : `${f.form} (${f.filed}) ↗`;
-            const a = el('a', 'vc-btn vc-btn-sm' + (isEarnings8k ? ' vc-btn-gold' : ''), label);
-            a.href = f.url;
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            fRow.append(a);
-          }
-          secCard.append(fRow);
-        }
-      }
-      content.append(secCard);
+    const secSub = el('div', 'vc-depth-sub');
+    const secHead = el('div', 'vc-between');
+    secHead.append(el('h4', 'vc-depth-subhead', `SEC EDGAR Earnings Quality, Forensics & Filings (${(r.sec && r.sec.entityName) || sym})`));
+    if (!secLoaded) {
+      const bPullSec = el('button', 'vc-btn vc-btn-sm vc-btn-primary', 'Fetch SEC EDGAR');
+      bPullSec.type = 'button';
+      bPullSec.onclick = async () => {
+        if (state.settings.offlineMode) return setStatus('Offline Mode is active.');
+        bPullSec.disabled = true;
+        bPullSec.textContent = 'Fetching SEC...';
+        await fetchSecForSymbol(sym);
+        openCompanyDetail(sym, 'financials');
+      };
+      secHead.append(bPullSec);
     }
+    secSub.append(secHead);
 
-    // 5. Scenario Lab, 2D Sensitivity, Probability-Weighted, DCF & Reverse DCF (Answers Q4!)
-    const labCard = el('div', 'vc-detail-card');
-    labCard.style.marginBottom = '14px';
-    addJump('Scenario Lab', labCard);
-    renderScenarioLabSection(labCard, r);
-    content.append(labCard);
+    if (r.sec && !r.sec.available) {
+      secSub.append(el('p', 'vc-muted', r.sec.reason || 'SEC EDGAR facts unavailable for this listing.'));
+    } else if (secLoaded) {
+      const ttm = r.sec.ttm || {};
+      const fq = M.computeForensicsQuality(r);
+      const fmtB = (v) => (typeof v === 'number' ? `${v < 0 ? '-' : ''}$${(Math.abs(v) / 1e9).toFixed(2)}B` : '—');
+      secSub.append(
+        el(
+          'p',
+          'vc-muted',
+          `As-of Period: ${r.sec.asOfPeriod || '—'} · Latest Filed: ${r.sec.latestFiledDate || '—'} · Method: ${ttm.periodMethod || '—'} · Currency: ${r.sec.currency || 'USD'}`
+        )
+      );
 
-    // 6. Deep Dive & 10-Criterion Scorecard (Personal Local + Imported Judgments)
+      if (fq.available && fq.flags.length) {
+        const fBar = el('div', 'vc-forensics-flags');
+        for (const fl of fq.flags) {
+          const cls = fl.severity === 'good' ? 'vc-badge-good' : fl.severity === 'bad' ? 'vc-badge-bad' : 'vc-badge-warn';
+          fBar.append(el('span', `vc-badge ${cls}`, fl.label));
+        }
+        secSub.append(fBar);
+      }
+
+      const fGrid = el('div', 'vc-tech-grid');
+      const fCells = [
+        ['TTM Revenue', `${fmtB(ttm.revenue)} (${ttm.revenueYoYPct != null ? (ttm.revenueYoYPct > 0 ? '+' : '') + ttm.revenueYoYPct + '%' : '—'})`],
+        ['TTM FCF / Diluted EPS', `${fmtB(ttm.fcf)} / ${ttm.epsDiluted != null ? ttm.epsDiluted.toFixed(2) : '—'}`],
+        ['FCF / Net Income', fq.fcfConversionPct != null ? `${fq.fcfConversionPct}%` : '—'],
+        ['SBC (% Rev / % FCF)', `${fq.sbcPctRevenue != null ? fq.sbcPctRevenue + '%' : '—'} / ${fq.sbcPctFcf != null ? fq.sbcPctFcf + '%' : '—'}`],
+        ['True FCF (ex-SBC)', fq.trueFcfExSbc != null ? `${fmtB(fq.trueFcfExSbc)}${fq.trueFcfYieldPct != null ? ' (' + fq.trueFcfYieldPct + '% yld)' : ''}` : '—'],
+        ['Share Count CAGR', fq.shareCountCagrPct != null ? `${fq.shareCountCagrPct > 0 ? '+' : ''}${fq.shareCountCagrPct}%/yr (${fq.shareCountSpanYears || '?'}Y)` : '—'],
+        ['Gross / Op / Net Margin', `${fq.grossMarginPct != null ? fq.grossMarginPct + '%' : '—'} / ${fq.operatingMarginPct != null ? fq.operatingMarginPct + '%' : '—'} / ${fq.netMarginPct != null ? fq.netMarginPct + '%' : '—'}`],
+        ['Net Debt / Int Cov', `${fmtB(fq.netDebt)} / ${fq.interestCoverage != null ? fq.interestCoverage + 'x' : '—'}`]
+      ];
+      for (const [lbl, val] of fCells) {
+        const c = el('div', 'vc-tech-cell');
+        c.append(el('small', '', lbl), el('strong', '', val));
+        fGrid.append(c);
+      }
+      secSub.append(fGrid);
+
+      if (Array.isArray(r.sec.annualHistory) && r.sec.annualHistory.length >= 2) {
+        const histDet = el('details', 'vc-chart-table-wrap');
+        histDet.open = true;
+        histDet.append(el('summary', '', `Multi-Year Margin, SBC & Share Trajectory (${r.sec.annualHistory.length} fiscal years · SEC 10-K)`));
+        const hTbl = el('table', 'vc-mini-table');
+        hTbl.innerHTML = '<thead><tr><th>FY</th><th>Revenue</th><th>Gross %</th><th>Op %</th><th>Net %</th><th>FCF</th><th>SBC</th><th>Diluted Shs</th></tr></thead>';
+        const htb = hTbl.createTBody();
+        for (const fy of r.sec.annualHistory) {
+          const tr = htb.insertRow();
+          tr.append(
+            el('td', '', `FY${fy.fiscalYear}`),
+            el('td', '', fmtB(fy.revenue)),
+            el('td', '', fy.grossMarginPct != null ? `${fy.grossMarginPct}%` : '—'),
+            el('td', '', fy.operatingMarginPct != null ? `${fy.operatingMarginPct}%` : '—'),
+            el('td', '', fy.netMarginPct != null ? `${fy.netMarginPct}%` : '—'),
+            el('td', '', fmtB(fy.fcf)),
+            el('td', '', fmtB(fy.sbc)),
+            el('td', '', fy.dilutedShares ? `${(fy.dilutedShares / 1e6).toFixed(1)}M` : '—')
+          );
+        }
+        const hWrap = el('div', 'vc-table-scroll');
+        hWrap.append(hTbl);
+        histDet.append(hWrap);
+        secSub.append(histDet);
+      }
+
+      const filingLinks =
+        Array.isArray(r.sec.recentFilings) && r.sec.recentFilings.length
+          ? r.sec.recentFilings
+          : Array.isArray(r.sec.filings)
+            ? r.sec.filings
+            : [];
+      if (filingLinks.length) {
+        const fRow = el('div', 'vc-row');
+        fRow.style.marginTop = '10px';
+        fRow.append(el('span', 'vc-eyebrow', 'Direct SEC Filings:'));
+        for (const f of filingLinks.slice(0, 6)) {
+          const isEarnings8k = f.form === '8-K' && Array.isArray(f.items) && f.items.includes('2.02');
+          const label = isEarnings8k ? `8-K 2.02 (${f.filed}) ↗` : `${f.form} (${f.filed}) ↗`;
+          const a = el('a', 'vc-btn vc-btn-sm' + (isEarnings8k ? ' vc-btn-gold' : ''), label);
+          a.href = f.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          fRow.append(a);
+        }
+        secSub.append(fRow);
+      }
+    } else {
+      secSub.append(
+        el('p', 'vc-muted', 'Click "Fetch SEC EDGAR" to pull official 10-K/10-Q/8-K filings, FCF conversion, stock-based comp dilution, and multi-year margin history.')
+      );
+    }
+    auditInner.append(secSub);
+    content.append(auditDet);
+
+    // Depth 4: Deep Dive & 10-Criterion Scorecard (Personal Local + Imported Judgments)
     const pDive = Array.isArray(r.userEdits?.personalDive) ? r.userEdits.personalDive.filter((x) => x && x[1]) : [];
     const pScores = Array.isArray(r.userEdits?.personalScorecard) ? r.userEdits.personalScorecard : [];
     const impDive = Array.isArray(q.dive) ? q.dive : [];
     const impScores = Array.isArray(q.scores) ? q.scores : [];
+    const activeScoreList = pScores.length ? pScores : impScores;
+    const scoreAvg =
+      q.scorecardSummary && q.scorecardSummary.average != null && !pScores.length
+        ? q.scorecardSummary.average
+        : activeScoreList.length
+          ? Number((activeScoreList.reduce((a, [, v]) => a + Number(v || 0), 0) / activeScoreList.length).toFixed(1))
+          : null;
+    const deepMetaParts = [
+      scoreAvg != null ? `Scorecard ${scoreAvg}/10` : null,
+      impDive.length + pDive.length > 0 ? `${impDive.length + pDive.length} thesis sections` : 'Build personal thesis'
+    ].filter(Boolean);
+
+    const { det: deepDet, inner: deepInner } = makeDepthCard({
+      eyebrow: 'Qualitative Thesis & Conviction',
+      title: 'Deep Dive Thesis & 10-Criterion Scorecard',
+      meta: deepMetaParts.join(' · '),
+      open: false
+    });
+    addJump('Deep Dive', deepDet);
 
     const resGrid = el('div', 'vc-detail-grid');
-    addJump('Deep Dive & Score', resGrid);
 
     // Left Card: Deep Dive & Thesis (Personal + Imported)
     const dCard = el('div', 'vc-detail-card');
@@ -3128,9 +3322,11 @@
       );
     }
     resGrid.append(sCard);
-    content.append(resGrid);
+    deepInner.append(resGrid);
+    content.append(deepDet);
 
-    const jCardFin = renderDecisionJournalCard(content, r, sym);
+    // Depth 5: Investment Decision Journal (1-Click Depth Card)
+    const jCardFin = renderDecisionJournalCard(content, r, sym, { collapsible: true, open: false });
     addJump('Journal', jCardFin);
 
     body.append(head, content);
@@ -4687,7 +4883,7 @@
 
   async function loadBusinessProfiles() {
     try {
-      const res = await fetch('/capital/business-profiles.json?v=20261224c', { cache: 'no-cache' });
+      const res = await fetch('/capital/business-profiles.json?v=20261225a', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !payload.profiles || typeof payload.profiles !== 'object') return false;
@@ -4759,7 +4955,7 @@
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261224c', { cache: 'no-cache' });
+      const res = await fetch('/capital/research-data.json?v=20261225a', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
@@ -4947,6 +5143,13 @@
     searchText = e.target.value;
     renderAll();
   };
+
+  if ($('moreScreenSelect')) {
+    $('moreScreenSelect').onchange = (e) => {
+      activeScreen = e.target.value || 'All';
+      renderAll();
+    };
+  }
 
   $('tagFilter').onchange = (e) => {
     activeTag = e.target.value;
@@ -5177,8 +5380,6 @@
   }
 
   // Initial Boot
-  const md = $('morningDetails');
-  if (md && window.innerWidth <= 720) md.open = false;
   applyThemeAndOfflineUi();
   renderAll();
   loadBusinessProfiles();
