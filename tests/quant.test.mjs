@@ -178,18 +178,56 @@ test('Portfolio risk analytics computes covariance MCTR, R^2 variance split, VaR
   assert.ok(selloff.portfolioImpactPct < 0);
 });
 
-test('Electricity thesis macro scenarios map watchlist buckets and compute all 5 EIA regimes', () => {
+test('Electricity thesis macro scenarios compute 7-stage company transmission with assumptions & uncertainty bands', () => {
   const rows = buildDemoRows();
   const macro = quant.evaluateElectricityMacroScenarios(rows, {}, thesis.DEFAULT_EIA_DATA.annualSeries);
   assert.equal(macro.totalHoldings, 6);
   assert.ok(macro.directThesisWeightPct > 50);
   assert.equal(macro.regimes.length, 5);
+  assert.ok(macro.assumptions && macro.assumptions.horizonYears === 4);
 
   const airPocket = macro.regimes.find((r) => r.id === 'phantom-load-airpocket');
+  const aiBase = macro.regimes.find((r) => r.id === 'ai-electrification');
   const doubling = macro.regimes.find((r) => r.id === 'double-2030');
-  assert.ok(airPocket.portfolioSensitivityPct < 0);
-  assert.ok(doubling.portfolioSensitivityPct > 0);
+  assert.ok(airPocket.portfolioSensitivityPct < 0, `Expected negative airPocket vs EIA base, got ${airPocket.portfolioSensitivityPct}`);
+  assert.ok(doubling.portfolioSensitivityPct > aiBase.portfolioSensitivityPct);
   assert.ok(doubling.target2030TWh > 8500);
+
+  // Verify 7-stage company model & strict Low <= Base <= High uncertainty ordering
+  assert.equal(aiBase.companyModels.length, 6);
+  const gridModel = aiBase.companyModels.find((m) => m.symbol === 'GRIDX');
+  assert.ok(gridModel && gridModel.earningsModeled && gridModel.valuationModeled);
+  assert.ok(gridModel.stages.industryDemand.low < gridModel.stages.industryDemand.base);
+  assert.ok(gridModel.stages.industryDemand.base < gridModel.stages.industryDemand.high);
+  assert.ok(gridModel.stages.revenue.cagrLow < gridModel.stages.revenue.cagrBase);
+  assert.ok(gridModel.stages.revenue.cagrBase < gridModel.stages.revenue.cagrHigh);
+  assert.ok(gridModel.stages.operatingMargin.low < gridModel.stages.operatingMargin.base);
+  assert.ok(gridModel.stages.operatingMargin.base < gridModel.stages.operatingMargin.high);
+  assert.ok(gridModel.stages.earnings.cagrLow < gridModel.stages.earnings.cagrBase);
+  assert.ok(gridModel.stages.earnings.cagrBase < gridModel.stages.earnings.cagrHigh);
+  assert.ok(gridModel.stages.valuation.changeLow < gridModel.stages.valuation.changeBase);
+  assert.ok(gridModel.stages.valuation.changeBase < gridModel.stages.valuation.changeHigh);
+
+  // Loss-making (CLNBIO) and missing-margin foreign (EUGRID.DE) companies are honestly withheld from Stages 5-7!
+  const lossModel = aiBase.companyModels.find((m) => m.symbol === 'CLNBIO');
+  const missingModel = aiBase.companyModels.find((m) => m.symbol === 'EUGRID.DE');
+  assert.ok(lossModel && missingModel);
+  assert.equal(lossModel.earningsModeled, false);
+  assert.equal(lossModel.valuationModeled, false);
+  assert.ok(lossModel.exclusionReason && /non-positive/i.test(lossModel.exclusionReason));
+  assert.equal(missingModel.valuationModeled, false);
+  assert.ok(missingModel.exclusionReason && /unavailable/i.test(missingModel.exclusionReason));
+  assert.ok(aiBase.unmodeledSymbols.some((u) => u.symbol === 'CLNBIO'));
+  assert.ok(aiBase.unmodeledSymbols.some((u) => u.symbol === 'EUGRID.DE'));
+  assert.equal(aiBase.modeledCount, 4);
+
+  // Configurable assumptions (positive market share shift & higher operating leverage) must increase base valuation
+  const bullish = quant.evaluateElectricityMacroScenarios(rows, {}, thesis.DEFAULT_EIA_DATA.annualSeries, {
+    assumptions: { marketShareShiftPctPerYr: 2.0, operatingLeverageScale: 1.5, horizonYears: 5 }
+  });
+  const bullishGrid = bullish.regimes.find((r) => r.id === 'ai-electrification').companyModels.find((m) => m.symbol === 'GRIDX');
+  assert.ok(bullishGrid.stages.revenue.cagrBase > gridModel.stages.revenue.cagrBase);
+  assert.ok(bullishGrid.stages.valuation.changeBase > gridModel.stages.valuation.changeBase);
 });
 
 test('Daily signal monitor runs causal live rules and outputs deterministic Markdown research brief', () => {
