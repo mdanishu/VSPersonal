@@ -1015,6 +1015,123 @@
     container.append(wrap);
   }
 
+  // -------------------------------------------------------------------------
+  // 8. Backtest Equity Curve (Strategy Net of Costs vs Benchmark + IS/OOS Split)
+  // -------------------------------------------------------------------------
+  function renderBacktestCurveChart(container, backtest) {
+    container.replaceChildren();
+    if (!backtest || !backtest.valid || !Array.isArray(backtest.equityCurve) || backtest.equityCurve.length < 2) {
+      container.append(make('p', 'vc-muted', 'Run a valid backtest to plot the cumulative equity curve.'));
+      return;
+    }
+
+    const pts = backtest.equityCurve;
+    const W = 720;
+    const H = 232;
+    const pad = { top: 20, right: 78, bottom: 32, left: 46 };
+    const hasBench = pts.every((p) => typeof p.benchmark === 'number');
+
+    const vals = pts.map((p) => p.strategy);
+    if (hasBench) {
+      for (const p of pts) vals.push(p.benchmark);
+    }
+    const minY = Math.min(...vals, 100) * 0.96;
+    const maxY = Math.max(...vals, 100) * 1.04;
+    const sx = (i) => pad.left + (i / (pts.length - 1)) * (W - pad.left - pad.right);
+    const sy = (v) => H - pad.bottom - ((v - minY) / (maxY - minY || 1)) * (H - pad.top - pad.bottom);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'vc-svg-chart',
+      role: 'img',
+      'aria-label': `Backtest cumulative equity curve (indexed to 100) for ${backtest.strategy.label}`
+    });
+
+    // Horizontal gridlines & ticks
+    for (let i = 0; i <= 4; i += 1) {
+      const v = minY + ((maxY - minY) * i) / 4;
+      const y = sy(v);
+      svg.append(svgEl('line', { x1: pad.left, y1: y, x2: W - pad.right, y2: y, class: 'vc-svg-grid' }));
+      svg.append(svgEl('text', { x: pad.left - 6, y: y + 3, 'text-anchor': 'end', class: 'vc-svg-tick' }, v.toFixed(0)));
+    }
+
+    // 100 baseline
+    const y100 = sy(100);
+    svg.append(svgEl('line', { x1: pad.left, y1: y100, x2: W - pad.right, y2: y100, class: 'vc-svg-axis-zero' }));
+
+    // Out-of-Sample shaded region & vertical split divider
+    const splitIdx = backtest.splitDate ? pts.findIndex((p) => p.date >= backtest.splitDate) : -1;
+    if (splitIdx > 0 && splitIdx < pts.length - 1) {
+      const xSplit = sx(splitIdx);
+      svg.append(
+        svgEl('rect', {
+          x: xSplit,
+          y: pad.top,
+          width: W - pad.right - xSplit,
+          height: H - pad.top - pad.bottom,
+          fill: 'rgba(197, 160, 89, 0.09)'
+        })
+      );
+      svg.append(
+        svgEl('line', {
+          x1: xSplit,
+          y1: pad.top,
+          x2: xSplit,
+          y2: H - pad.bottom,
+          stroke: '#C5A059',
+          'stroke-width': 1.5,
+          'stroke-dasharray': '4,3'
+        })
+      );
+      svg.append(
+        svgEl('text', { x: xSplit + 4, y: pad.top + 11, class: 'vc-svg-tick', fill: '#a65416' }, `OOS (${backtest.splitDate})`)
+      );
+    }
+
+    // Benchmark curve
+    if (hasBench) {
+      const bLine = pts.map((p, i) => `${sx(i).toFixed(1)},${sy(p.benchmark).toFixed(1)}`).join(' ');
+      svg.append(svgEl('polyline', { points: bLine, fill: 'none', stroke: '#C5A059', 'stroke-width': 1.8, 'stroke-dasharray': '5,3' }));
+      const bLast = pts[pts.length - 1].benchmark;
+      svg.append(
+        svgEl('text', { x: W - pad.right + 5, y: sy(bLast) + 3, class: 'vc-svg-tick' }, `${backtest.params.benchmarkSymbol} ${bLast.toFixed(0)}`)
+      );
+    }
+
+    // Strategy curve (net of transaction costs)
+    const sLine = pts.map((p, i) => `${sx(i).toFixed(1)},${sy(p.strategy).toFixed(1)}`).join(' ');
+    svg.append(svgEl('polyline', { points: sLine, fill: 'none', stroke: '#12655d', 'stroke-width': 2.4 }));
+    const sLast = pts[pts.length - 1].strategy;
+    svg.append(svgEl('text', { x: W - pad.right + 5, y: sy(sLast) + 3, class: 'vc-svg-quad-label' }, `Net ${sLast.toFixed(0)}`));
+
+    // X-axis date ticks
+    const step = Math.max(1, Math.floor((pts.length - 1) / 4));
+    for (let i = 0; i < pts.length; i += step) {
+      svg.append(
+        svgEl(
+          'text',
+          { x: sx(i), y: H - 10, 'text-anchor': i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle', class: 'vc-svg-tick' },
+          pts[i].date.slice(0, 7)
+        )
+      );
+    }
+    if ((pts.length - 1) % step !== 0) {
+      const last = pts.length - 1;
+      svg.append(svgEl('text', { x: sx(last), y: H - 10, 'text-anchor': 'end', class: 'vc-svg-tick' }, pts[last].date.slice(0, 7)));
+    }
+
+    container.append(svg);
+    container.append(
+      make(
+        'div',
+        'vc-chart-legend',
+        `Indexed to 100 (${pts[0].date} → ${pts[pts.length - 1].date}) · Solid teal: Strategy net of ${backtest.params.costBps} bps one-way cost` +
+          (hasBench ? ` · Dashed gold: ${backtest.params.benchmarkSymbol} benchmark` : '') +
+          (backtest.splitDate ? ` · Shaded right: Out-of-Sample from ${backtest.splitDate}` : '')
+      )
+    );
+  }
+
   return {
     SEGMENT_PALETTE,
     renderDrawdownHeatmap,
@@ -1023,6 +1140,7 @@
     renderValuationBandsChart,
     renderCorrelationHeatmap,
     renderThesisChart,
-    renderSegmentMixChart
+    renderSegmentMixChart,
+    renderBacktestCurveChart
   };
 });

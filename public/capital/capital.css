@@ -2140,6 +2140,40 @@ dialog::backdrop {
   color: var(--vc-ink);
 }
 
+/* Quant Lab Controls, Warnings & Deterministic Markdown Research Brief */
+.vc-quant-subtabs {
+  margin-bottom: 10px;
+}
+.vc-quant-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin: 10px 0 12px;
+}
+.vc-quant-warn-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.vc-quant-warn-list li {
+  margin-bottom: 4px;
+}
+.vc-brief-pre {
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  border-radius: 8px;
+  padding: 11px 12px;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--vc-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 440px;
+  overflow-y: auto;
+  margin: 8px 0 0;
+}
+
 /* Responsive Breakpoints */
 @media (min-width: 721px) {
   #mobileModeToggle,

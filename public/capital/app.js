@@ -38,6 +38,7 @@
   let showPePriceChannel = false;
   const BENCHMARK_SYMBOLS = ['SPY', 'XLU', 'XLI', 'SMH'];
   const benchmarkCache = {};
+  const benchmarkMeta = {};
   let businessProfilesCache = {};
   let earningsCache = {
     events: [],
@@ -98,7 +99,8 @@
     'Peer Lab': [],
     Visuals: [],
     'Electricity Thesis': [],
-    'X-Ray': []
+    'X-Ray': [],
+    'Quant Lab': []
   };
 
   // Top-level focused views vs. 1-click depth inside "More ▾"
@@ -106,7 +108,7 @@
   const SECONDARY_VIEW_GROUPS = [
     { group: 'Deep Fundamentals', views: ['Financial Health', 'Technicals', 'Research'] },
     { group: 'Analysis & Thesis', views: ['Compare', 'Peer Lab', 'Visuals', 'Electricity Thesis'] },
-    { group: 'Portfolio Tools', views: ['X-Ray'] }
+    { group: 'Portfolio & Quant Tools', views: ['X-Ray', 'Quant Lab'] }
   ];
   const PRIMARY_SCREENS = [
     { key: 'All', label: 'All' },
@@ -837,7 +839,7 @@
     box.replaceChildren();
 
     if (activeView === 'Electricity Thesis') {
-      renderElectricityThesisView(box);
+      renderElectricityThesisView(box, allRows);
       return;
     }
 
@@ -852,7 +854,26 @@
     }
 
     if (activeView === 'Peer Lab') {
-      window.VidenPeers.render(box, filteredRows, openCompanyDetail);
+      window.VidenPeers.render(box, filteredRows, openCompanyDetail, {
+        benchmarks: benchmarkCache,
+        benchmarkMeta,
+        onLoadBenchmarks: () => loadBenchmarks(false),
+        isOffline: Boolean(state.settings.offlineMode)
+      });
+      return;
+    }
+
+    if (activeView === 'Quant Lab') {
+      if (window.VidenQuantUI && typeof window.VidenQuantUI.render === 'function') {
+        window.VidenQuantUI.render(box, filteredRows.length ? filteredRows : allRows, openCompanyDetail, {
+          benchmarks: benchmarkCache,
+          benchmarkMeta,
+          weightsMap: state.settings.portfolioWeights || {},
+          onEditWeights: () => openPortfolioWeightsModal(filteredRows.length ? filteredRows : allRows),
+          onLoadBenchmarks: () => loadBenchmarks(false),
+          isOffline: Boolean(state.settings.offlineMode)
+        });
+      }
       return;
     }
 
@@ -1262,7 +1283,7 @@
   // -------------------------------------------------------------------------
   // Render: U.S. Electricity Buildout Thesis Tracker (EIA TWh vs GW vs GWh)
   // -------------------------------------------------------------------------
-  function renderElectricityThesisView(box) {
+  function renderElectricityThesisView(box, allRows) {
     const series = thesisData.annualSeries || T.DEFAULT_EIA_DATA.annualSeries;
     const latest = series[series.length - 1];
     const traj = T.projectTrajectory(series, thesisPathId, thesisCustomCagr);
@@ -1419,6 +1440,18 @@
       mkEvCard('Counter-Evidence & Grid Bottlenecks', thesisData.evidenceAgainst, 'vc-badge-warn')
     );
     box.append(evGrid);
+
+    // Watchlist Exposure & Macro Regime Stress Test tied to EIA 2030 TWh Trajectories
+    if (window.VidenQuantUI && typeof window.VidenQuantUI.renderElectricityMacroPanel === 'function') {
+      window.VidenQuantUI.renderElectricityMacroPanel(
+        box,
+        Array.isArray(allRows) ? allRows : [],
+        businessProfilesCache,
+        series,
+        openCompanyDetail,
+        state.settings.portfolioWeights || {}
+      );
+    }
 
     // Sources
     const srcDiv = el('div', 'vc-chart-legend');
@@ -3810,8 +3843,11 @@
       relativeVolume: tech.relativeVolume,
       returns: tech.returns,
       windowMaxDrawdownPct: tech.windowMaxDrawdownPct,
+      priceBasis: payload.priceBasis || 'split-adjusted-close',
+      adjustedBasis: payload.adjustedBasis || null,
       series: (payload.ohlcv || []).map((b) => b[4]).slice(-90),
-      ohlcv: (payload.ohlcv || []).slice(-90),
+      ohlcv: (payload.ohlcv || []).slice(-260),
+      adjSeries: Array.isArray(payload.adjSeries) ? payload.adjSeries.slice(-260) : [],
       provenance: { ...(prev.provenance || {}), ...(payload.provenance || {}) }
     };
     if (updated.ath && (updated.price > updated.ath * 1.0001 || updated.high52 > updated.ath * 1.0001)) {
@@ -3820,7 +3856,12 @@
     }
 
     state.data[sym] = updated;
-    await S.saveHistoryEntry(sym, { ohlcv: payload.ohlcv });
+    await S.saveHistoryEntry(sym, {
+      ohlcv: payload.ohlcv,
+      adjSeries: Array.isArray(payload.adjSeries) ? payload.adjSeries : [],
+      priceBasis: payload.priceBasis || 'split-adjusted-close',
+      adjustedBasis: payload.adjustedBasis || null
+    });
     persist();
     return payload;
   }
@@ -3939,10 +3980,35 @@
       const entry = await S.getHistoryEntry(`__BENCH_${b}`);
       if (entry && Array.isArray(entry.ohlcv) && entry.ohlcv.length >= 22) {
         benchmarkCache[b] = entry.ohlcv;
+        benchmarkMeta[b] = {
+          symbol: b,
+          currency: entry.currency || 'USD',
+          priceBasis: entry.priceBasis || 'split-adjusted-close',
+          adjustedBasis: entry.adjustedBasis || null,
+          adjSeries: Array.isArray(entry.adjSeries) ? entry.adjSeries : []
+        };
         loaded += 1;
       }
     }
-    if (loaded > 0) renderAll();
+    // Also hydrate full IndexedDB OHLCV/adjSeries/SEC for active list symbols (so Peer Lab & Quant Lab have >90 bars offline!)
+    const syms = (currentList() && currentList().symbols) || [];
+    let histLoaded = 0;
+    for (const sym of syms) {
+      const entry = await S.getHistoryEntry(sym);
+      const rec = state.data[sym];
+      if (!entry || !rec) continue;
+      if (Array.isArray(entry.ohlcv) && entry.ohlcv.length > (Array.isArray(rec.ohlcv) ? rec.ohlcv.length : 0)) {
+        rec.ohlcv = entry.ohlcv;
+        histLoaded += 1;
+      }
+      if (Array.isArray(entry.adjSeries) && entry.adjSeries.length && (!Array.isArray(rec.adjSeries) || entry.adjSeries.length > rec.adjSeries.length)) {
+        rec.adjSeries = entry.adjSeries;
+      }
+      if (entry.priceBasis && !rec.priceBasis) rec.priceBasis = entry.priceBasis;
+      if (entry.adjustedBasis && !rec.adjustedBasis) rec.adjustedBasis = entry.adjustedBasis;
+      if (entry.sec && !rec.sec) rec.sec = entry.sec;
+    }
+    if (loaded > 0 || histLoaded > 0) renderAll();
   }
 
   async function loadBenchmarks() {
@@ -3966,7 +4032,20 @@
         const payload = await res.json();
         if (Array.isArray(payload.ohlcv) && payload.ohlcv.length >= 22) {
           benchmarkCache[b] = payload.ohlcv;
-          await S.saveHistoryEntry(`__BENCH_${b}`, { ohlcv: payload.ohlcv });
+          benchmarkMeta[b] = {
+            symbol: b,
+            currency: payload.currency || 'USD',
+            priceBasis: payload.priceBasis || 'split-adjusted-close',
+            adjustedBasis: payload.adjustedBasis || null,
+            adjSeries: Array.isArray(payload.adjSeries) ? payload.adjSeries : []
+          };
+          await S.saveHistoryEntry(`__BENCH_${b}`, {
+            ohlcv: payload.ohlcv,
+            currency: payload.currency || 'USD',
+            priceBasis: payload.priceBasis || 'split-adjusted-close',
+            adjustedBasis: payload.adjustedBasis || null,
+            adjSeries: Array.isArray(payload.adjSeries) ? payload.adjSeries : []
+          });
           ok += 1;
         } else {
           fail += 1;
@@ -4029,6 +4108,7 @@
     next.date = q.date;
     next.currency = q.currency || next.currency || 'USD';
     next.priceSource = q.provider || 'Post-Close Snapshot';
+    next.priceBasis = q.priceBasis || next.priceBasis || 'split-adjusted-close';
     next.retrievedAt = new Date().toISOString();
     next.isPartialSession = Boolean(q.isPartialSession);
     if (q.low52 != null) next.low52 = q.low52;
@@ -4048,8 +4128,15 @@
       next.splits = q.splits;
     }
     if (Array.isArray(q.ohlcv) && q.ohlcv.length) {
+      if (q.ohlcv.length >= 2) {
+        const prevBar = q.ohlcv[q.ohlcv.length - 2];
+        if (prevBar && prevBar[0] && prevBar[0] < q.date && typeof prevBar[4] === 'number' && prevBar[4] > 0) {
+          next.previousDate = prevBar[0];
+          next.previousClose = prevBar[4];
+        }
+      }
       next.ohlcv = q.ohlcv.slice(-260);
-      S.saveHistoryEntry(sym, { ohlcv: q.ohlcv });
+      S.saveHistoryEntry(sym, { ohlcv: q.ohlcv, priceBasis: next.priceBasis });
     }
     state.data[sym] = next;
     return true;
@@ -4889,7 +4976,7 @@
 
   async function loadBusinessProfiles() {
     try {
-      const res = await fetch('/capital/business-profiles.json?v=20261225a', { cache: 'no-cache' });
+      const res = await fetch('/capital/business-profiles.json?v=20261227b', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !payload.profiles || typeof payload.profiles !== 'object') return false;
@@ -4900,7 +4987,7 @@
         if (key) next[key] = v;
       }
       businessProfilesCache = next;
-      if (activeView === 'Businesses' || activeView === 'Earnings' || activeView === 'X-Ray') renderAll();
+      if (activeView === 'Businesses' || activeView === 'Earnings' || activeView === 'X-Ray' || activeView === 'Electricity Thesis') renderAll();
       if (activeDetailSymbol && $('detailDialog') && $('detailDialog').open) {
         openCompanyDetail(activeDetailSymbol, activeDetailTab);
       }
@@ -4961,7 +5048,7 @@
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
       if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261225a', { cache: 'no-cache' });
+      const res = await fetch('/capital/research-data.json?v=20261227b', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
@@ -4988,7 +5075,7 @@
       // Persist full 260-day OHLCV series for all records into IndexedDB for charts & correlation matrix
       for (const rec of payload.records) {
         if (rec && rec.symbol && Array.isArray(rec.ohlcv) && rec.ohlcv.length) {
-          S.saveHistoryEntry(rec.symbol, { ohlcv: rec.ohlcv });
+          S.saveHistoryEntry(rec.symbol, { ohlcv: rec.ohlcv, priceBasis: rec.priceBasis || 'split-adjusted-close' });
         }
       }
 
@@ -5009,17 +5096,43 @@
     state = applied.state;
     const idx = state.lists.findIndex((l) => l.name === 'Synthetic Demo Watchlist');
     if (idx >= 0) state.activeListIndex = idx;
-    // Persist full 2Y OHLCV & SEC demo snapshots to IndexedDB and seed synthetic benchmarks
+    // Persist full 2Y OHLCV, adjSeries & SEC demo snapshots to IndexedDB and seed synthetic benchmarks
     for (const rec of demo.records || []) {
       if (rec && rec.symbol) {
-        S.saveHistoryEntry(rec.symbol, { ohlcv: rec.ohlcv, ...(rec.sec ? { sec: rec.sec } : {}) });
+        if (state.data[rec.symbol]) {
+          state.data[rec.symbol].ohlcv = rec.ohlcv;
+          state.data[rec.symbol].adjSeries = rec.adjSeries;
+          state.data[rec.symbol].priceBasis = rec.priceBasis;
+          state.data[rec.symbol].adjustedBasis = rec.adjustedBasis;
+        }
+        S.saveHistoryEntry(rec.symbol, {
+          ohlcv: rec.ohlcv,
+          adjSeries: rec.adjSeries,
+          priceBasis: rec.priceBasis,
+          adjustedBasis: rec.adjustedBasis,
+          ...(rec.sec ? { sec: rec.sec } : {})
+        });
       }
     }
     if (typeof S.buildSyntheticBenchmarkOhlcv === 'function') {
       for (const b of BENCHMARK_SYMBOLS) {
         const bars = S.buildSyntheticBenchmarkOhlcv(b);
+        const adjSeries = bars.map((pt) => [pt[0], pt[4]]);
         benchmarkCache[b] = bars;
-        S.saveHistoryEntry(`__BENCH_${b}`, { ohlcv: bars });
+        benchmarkMeta[b] = {
+          symbol: b,
+          currency: 'USD',
+          priceBasis: 'adjusted-synthetic',
+          adjustedBasis: 'adjusted-synthetic',
+          adjSeries
+        };
+        S.saveHistoryEntry(`__BENCH_${b}`, {
+          ohlcv: bars,
+          currency: 'USD',
+          priceBasis: 'adjusted-synthetic',
+          adjustedBasis: 'adjusted-synthetic',
+          adjSeries
+        });
       }
     }
     persist('Loaded Synthetic Public Demo (6 fictional companies + synthetic SPY/XLI/XLU/SMH benchmarks — zero private data).');

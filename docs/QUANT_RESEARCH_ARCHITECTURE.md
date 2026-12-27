@@ -1,0 +1,33 @@
+# Viden Capital — Quant Research Architecture & Open-Source Evaluation
+
+This document evaluates five institutional open-source quantitative research repositories requested for the Viden Capital Quant Research expansion, and documents which architectural patterns were adopted (and which heavy runtimes were intentionally excluded to preserve zero-cost operation, mobile performance, local privacy, and offline functionality).
+
+## 1. Repository Evaluation Matrix
+
+| Repository | Language / Runtime | License | Key Dependencies / Constraints | Verdict for Viden Capital | What We Adopt vs. Reject |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **[`perspective-dev/perspective`](https://github.com/perspective-dev/perspective)** | Rust → WebAssembly + JS Web Components (`@perspective-dev/client` / `viewer` v5.x) | **Apache-2.0** | ~3–5 MB WASM payload, Apache Arrow buffers, custom WASM bundling/CSP config | **Adopt UI patterns; reject WASM runtime** | **Adopted:** Client-side group-by, split-by, multi-metric sorting, and zero-server pivoting in Peer Lab & Factor Ranker. **Rejected:** Bundling multi-MB WASM breaks instant Android loading and self-contained zero-network HTML export (`default-src 'none'`); pure JS aggregates 6–200 instruments in <2 ms. |
+| **[`goldmansachs/gs-quant`](https://github.com/goldmansachs/gs-quant)** | Python 3.10+ | **Apache-2.0** | Python backend + institutional Goldman Sachs Marquee API `client_id`/`secret` for risk models & market data | **Adopt analytics math; reject Python/API** | **Adopted:** Portfolio systematic vs. idiosyncratic variance decomposition (`R²`), beta & marginal contribution to risk (MCTR), Sharpe/Sortino/Calmar/turnover analytics, and deterministic factor stress-shock matrices in pure browser JS (`public/capital/quant.js`). **Rejected:** Python runtime and proprietary Marquee credentials violate zero-cost, no-login constraints. |
+| **[`Point72/csp`](https://github.com/Point72/csp)** | C++ event-graph engine + Python bindings | **Apache-2.0** | Native C++ compilation, Python runtime, streaming adapter daemon | **Adopt causal sim/live parity pattern; reject C++ runtime** | **Adopted (Core Design Principle):** Single-source-of-truth **causal signal evaluation** — pure functions consume *only* data known on or before `asOfDate` (`filed <= rebalanceDate`, no forward bar leakage), running the exact same signal rules in both **Historical Strategy Backtesting** (simulation) and **Daily Signal Monitoring** (live post-close). |
+| **[`man-group/ArcticDB`](https://github.com/man-group/ArcticDB)** | C++ core + Python API | **BSL-1.1** (Business Source License 1.1 — converts to Apache-2.0 2 yrs after each release) | C++ native wheel, S3/LMDB object store, source-available (non-OSI) license restriction | **Adopt bi-temporal discipline; reject runtime & license** | **Adopted:** Strict bi-temporal / point-in-time discipline (`filed <= asOfDate` for SEC XBRL facts, explicit `priceBasis` tags distinguishing split-adjusted vs. total-return vs. raw histories, immutable research snapshots). **Rejected:** Server-side C++/Python dependency and BSL-1.1 licensing. |
+| **[`man-group/dtale`](https://github.com/man-group/dtale)** | Python Flask + Pandas + React/Plotly | **LGPL-2.1** | Live Python Flask server + Pandas backend; LGPL-2.1 copyleft license | **Adopt data-quality transparency; reject runtime & license** | **Adopted:** Explicit per-group/per-factor coverage counts (`n/N`), missing-value exclusion reasons, dispersion (median vs. equal-weight mean + outlier sensitivity), and percentile distributions across all quant views. **Rejected:** Live Flask backend and LGPL-2.1 dependency. |
+
+## 2. Resulting Viden Capital Quant Architecture
+
+All quant analytics run **100% locally in the browser** (and identically in Node.js `node --test` suites) with **zero new runtime dependencies**, **zero recurring costs**, **zero user telemetry**, and **full offline support**:
+
+1. **`public/capital/peers.js` (`window.VidenPeers`)** — Cross-sectional Peer Lab (snapshot metrics + 5- and 20-trading-session benchmark-relative breadth with strict common endpoints, comparable adjusted price-basis checks, outlier sensitivity, and currency/corporate-action disclosures).
+2. **`public/capital/quant.js` (`window.VidenQuant`)** — Pure deterministic quantitative research engine:
+   - **Cross-Sectional Factor Ranking:** Winsorized z-scores and percentile ranks (0–100) across configurable Value, Quality, Growth, Momentum, and Low-Volatility sleeves, with optional sector-neutral ranking and strict coverage withholding.
+   - **Historical Strategy Backtesting:** Causal rebalancing simulator supporting Momentum, Mean-Reversion (RSI-14 / 200D SMA), Point-in-Time SEC Earnings Yield (`filed <= rebalanceDate`), and Multi-Factor Composite strategies — with explicit one-way transaction costs (bps × turnover), common-date benchmark comparison, In-Sample / Out-of-Sample split evaluation, and mandatory survivorship-bias, price-basis, and PIT-coverage warnings.
+   - **Portfolio Risk & Stress Analytics:** Sample covariance matrix over strictly aligned dates, portfolio annualized volatility, beta & `R²` vs. SPY, historical 95% VaR / CVaR, max drawdown, HHI / Effective N concentration, Marginal Contribution to Risk (MCTR % of variance), and transparent multi-regime stress testing.
+   - **Electricity Thesis Macro Scenarios:** Maps watchlist holdings to U.S. electricity value-chain sensitivity buckets tied directly to EIA 2030 TWh trajectories (`thesis.js`), including a downside "Phantom Load / Capex Air-Pocket" challenge scenario.
+   - **Daily Signal Monitoring & Research Brief:** Reuses causal signal evaluators on latest completed closes to rank actionable daily triggers and generate deterministic, copyable Markdown research summaries with zero LLM calls.
+3. **`src/lib/capital/providers.ts`** — Preserves `ohlcv` while capturing explicit `priceBasis`, `adjustedBasis`, and optional `adjSeries` (`indicators.adjclose` from Yahoo Finance Chart v8; split-and-dividend-adjusted series from Stooq) so downstream analytics never silently substitute raw for adjusted closes.
+
+## 3. Non-Negotiable Financial Integrity Rules
+- Never fabricate prices, fundamentals, benchmarks, or backtest bars.
+- Never forward-fill missing endpoint prices in benchmark breadth or covariance calculations.
+- Never silently substitute raw/unadjusted closes for adjusted closes.
+- Never apply today's snapshot valuation ratios backward in time during historical backtesting; fundamental backtests strictly require point-in-time SEC filings with `filed <= rebalanceDate`.
+- Never claim historical alpha or place brokerage orders.
