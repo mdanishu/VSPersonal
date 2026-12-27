@@ -95,6 +95,7 @@
     Technicals: ['symbol', 'price', 'dayMove', 'low52', 'high52', 'rsi', 'ma20', 'ma50', 'ma100', 'ma200', 'gap', 'relVol', 'alpha3m', 'beta', 'volAnn', 'ytdReturn', 'date'],
     Research: ['symbol', 'rating', 'videnScore', 'signal', 'verdict', 'assessment', 'theme', 'researchDate'],
     Compare: [],
+    'Peer Lab': [],
     Visuals: [],
     'Electricity Thesis': [],
     'X-Ray': []
@@ -104,7 +105,7 @@
   const PRIMARY_VIEWS = ['Overview', 'Businesses', 'Earnings', 'Entry Levels', 'Valuation'];
   const SECONDARY_VIEW_GROUPS = [
     { group: 'Deep Fundamentals', views: ['Financial Health', 'Technicals', 'Research'] },
-    { group: 'Analysis & Thesis', views: ['Compare', 'Visuals', 'Electricity Thesis'] },
+    { group: 'Analysis & Thesis', views: ['Compare', 'Peer Lab', 'Visuals', 'Electricity Thesis'] },
     { group: 'Portfolio Tools', views: ['X-Ray'] }
   ];
   const PRIMARY_SCREENS = [
@@ -847,6 +848,11 @@
 
     if (activeView === 'Compare') {
       renderCompareView(box, allRows);
+      return;
+    }
+
+    if (activeView === 'Peer Lab') {
+      window.VidenPeers.render(box, filteredRows, openCompanyDetail);
       return;
     }
 
