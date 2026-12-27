@@ -21,12 +21,20 @@ export interface SplitEvent {
   ratio: number;
 }
 
+export type PriceBasis =
+  | 'total-return-adjusted'
+  | 'split-and-dividend-adjusted'
+  | 'split-adjusted-close'
+  | 'adjusted-synthetic'
+  | 'raw';
+
 export interface QuoteBar {
   date: string;
   open: number | null;
   high: number;
   low: number;
   close: number;
+  adjClose?: number | null;
   volume: number | null;
 }
 
@@ -40,10 +48,16 @@ export interface QuoteSeriesResult {
   retrievedAt: string;
   lastCompleteCloseDate: string;
   isPartialSession: boolean;
+  /** Basis of ohlcv[i][4] close values */
+  priceBasis: PriceBasis;
+  /** Basis of adjSeries when total-return adjusted closes are available */
+  adjustedBasis: PriceBasis | null;
   /** Legacy tuple format: [date, close, low, high] for backward compatibility */
   bars: Array<[string, number, number, number]>;
   /** Full OHLCV bars: [date, open, high, low, close, volume] */
   ohlcv: Array<[string, number | null, number, number, number, number | null]>;
+  /** Optional split-and-dividend adjusted close series: [date, adjClose] */
+  adjSeries: Array<[string, number]>;
   /** Legacy split date strings for backward compatibility */
   splits: string[];
   /** Detailed split events */
@@ -225,6 +239,11 @@ export function parseYahooChartPayload(
     warnings.push('Trading session in progress; partial intraday bar excluded from completed closes.');
   }
 
+  const adjObj = result.indicators && Array.isArray(result.indicators.adjclose)
+    ? result.indicators.adjclose[0]
+    : null;
+  const rawAdjArr: Array<number | null> | null = adjObj && Array.isArray(adjObj.adjclose) ? adjObj.adjclose : null;
+
   const byDate = new Map<string, QuoteBar>();
   const timestamps: number[] = result.timestamp;
   for (let i = 0; i < timestamps.length; i += 1) {
@@ -241,6 +260,7 @@ export function parseYahooChartPayload(
     const rawHigh = Array.isArray(quoteObj.high) ? quoteObj.high[i] : null;
     const rawLow = Array.isArray(quoteObj.low) ? quoteObj.low[i] : null;
     const rawVol = Array.isArray(quoteObj.volume) ? quoteObj.volume[i] : null;
+    const rawAdj = rawAdjArr ? rawAdjArr[i] : null;
 
     const high = typeof rawHigh === 'number' && Number.isFinite(rawHigh) && rawHigh > 0
       ? Math.max(rawHigh, close)
@@ -250,14 +270,23 @@ export function parseYahooChartPayload(
       : close;
     const open = typeof rawOpen === 'number' && Number.isFinite(rawOpen) && rawOpen > 0 ? rawOpen : null;
     const volume = typeof rawVol === 'number' && Number.isFinite(rawVol) && rawVol >= 0 ? Math.round(rawVol) : null;
+    const adjClose = typeof rawAdj === 'number' && Number.isFinite(rawAdj) && rawAdj > 0 ? rawAdj : null;
 
-    byDate.set(dayStr, { date: dayStr, open, high, low, close, volume });
+    byDate.set(dayStr, { date: dayStr, open, high, low, close, adjClose, volume });
   }
 
   const sortedBars = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
   if (!sortedBars.length) {
     throw new Error('No completed daily closes available');
   }
+
+  const adjSeries: Array<[string, number]> = [];
+  for (const b of sortedBars) {
+    if (typeof b.adjClose === 'number' && Number.isFinite(b.adjClose) && b.adjClose > 0) {
+      adjSeries.push([b.date, b.adjClose]);
+    }
+  }
+  const hasFullAdj = adjSeries.length === sortedBars.length;
 
   const splitEvents: SplitEvent[] = [];
   const rawSplits = result.events && result.events.splits ? Object.values(result.events.splits) : [];
@@ -285,8 +314,11 @@ export function parseYahooChartPayload(
     retrievedAt,
     lastCompleteCloseDate,
     isPartialSession: sessionInProgress,
+    priceBasis: 'split-adjusted-close',
+    adjustedBasis: hasFullAdj ? 'total-return-adjusted' : null,
     bars: sortedBars.map((b) => [b.date, b.close, b.low, b.high]),
     ohlcv: sortedBars.map((b) => [b.date, b.open, b.high, b.low, b.close, b.volume]),
+    adjSeries: hasFullAdj ? adjSeries : [],
     splits: splitEvents.map((s) => s.date),
     splitEvents,
     provenance: {
@@ -301,7 +333,7 @@ export function parseYahooChartPayload(
         origin: 'reported',
         marketDate: lastCompleteCloseDate,
         retrievedAt,
-        note: `${sortedBars.length} completed daily bars`
+        note: `${sortedBars.length} completed daily bars (${hasFullAdj ? 'split + adjclose' : 'split-adjusted close only'})`
       }
     },
     warnings
@@ -416,8 +448,11 @@ export function parseStooqCsvPayload(
     retrievedAt,
     lastCompleteCloseDate,
     isPartialSession: excludeToday,
+    priceBasis: 'split-and-dividend-adjusted',
+    adjustedBasis: 'split-and-dividend-adjusted',
     bars: bars.map((b) => [b.date, b.close, b.low, b.high]),
     ohlcv: bars.map((b) => [b.date, b.open, b.high, b.low, b.close, b.volume]),
+    adjSeries: bars.map((b) => [b.date, b.close]),
     splits: [],
     splitEvents: [],
     provenance: {
