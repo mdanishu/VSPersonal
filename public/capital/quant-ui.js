@@ -21,9 +21,21 @@
     strategy: 'momentum_60_5',
     topK: 3,
     rebalanceDays: 21,
+    executionLag: 1,
     costBps: 10,
     oosSplitPct: 40,
-    benchmark: 'SPY'
+    basisMode: 'auto',
+    missingEndPolicy: 'freeze_last_known',
+    benchmark: 'SPY',
+    elecRegimeId: 'ai-electrification',
+    elecAssumptions: {
+      horizonYears: 4,
+      elasticityScale: 1.0,
+      marketShareShiftPctPerYr: 0.0,
+      operatingLeverageScale: 1.0,
+      multipleSensitivityScale: 1.0,
+      uncertaintyScale: 1.0
+    }
   };
 
   function fmtSigned(v, suffix = '%', digits = 1) {
@@ -243,6 +255,20 @@
     addSelect('Benchmark', [['SPY', 'SPY'], ['XLU', 'XLU'], ['XLI', 'XLI'], ['SMH', 'SMH']], ui.benchmark, (v) => {
       ui.benchmark = v;
     });
+    addSelect('Execution', [['1', 'T+1 Next Close (Default)'], ['0', 'T+0 Same Close']], ui.executionLag, (v) => {
+      ui.executionLag = Number(v);
+    });
+    addSelect('Price Basis', [['auto', 'Unified Auto'], ['total-return', 'Total-Return Only']], ui.basisMode, (v) => {
+      ui.basisMode = v;
+    });
+    addSelect(
+      'Missing End',
+      [['freeze_last_known', 'Freeze Last Close'], ['writeoff', 'Write-off (-100%)']],
+      ui.missingEndPolicy,
+      (v) => {
+        ui.missingEndPolicy = v;
+      }
+    );
     addSelect('OOS Split', [['30', '70% IS / 30% OOS'], ['40', '60% IS / 40% OOS'], ['50', '50% IS / 50% OOS']], ui.oosSplitPct, (v) => {
       ui.oosSplitPct = Number(v);
     });
@@ -254,8 +280,11 @@
         strategy: ui.strategy,
         topK: ui.topK,
         rebalanceDays: ui.rebalanceDays,
+        executionLag: ui.executionLag,
         costBps: ui.costBps,
         oosSplitPct: ui.oosSplitPct,
+        basisMode: ui.basisMode,
+        missingEndPolicy: ui.missingEndPolicy,
         benchmarkSymbol: ui.benchmark
       });
 
@@ -308,16 +337,17 @@
       mTbl.innerHTML = '<thead><tr><th>Metric</th><th>Full Sample</th><th>In-Sample (IS)</th><th>Out-of-Sample (OOS)</th></tr></thead>';
       const mtb = mTbl.createTBody();
       const rowsDef = [
-        ['Window', (m) => (m.startDate ? `${m.startDate} → ${m.endDate} (${m.periods}p)` : '—')],
+        ['Window', (m) => (m.startDate ? `${m.startDate} → ${m.endDate} (${m.periods}p · ${m.tradingDays}d)` : '—')],
         ['Total Return (Net)', (m) => fmtSigned(m.totalReturnPct)],
         ['Annualized CAGR (Net)', (m) => fmtSigned(m.cagrPct)],
         [`${ui.benchmark} Return`, (m) => fmtSigned(m.benchTotalReturnPct)],
         ['Excess vs Benchmark', (m) => fmtSigned(m.excessTotalReturnPct, ' pp')],
         ['Annualized Vol', (m) => (m.annVolPct != null ? `${m.annVolPct.toFixed(1)}%` : '—')],
         ['Sharpe / Sortino', (m) => `${m.sharpe != null ? m.sharpe.toFixed(2) : '—'} / ${m.sortino != null ? m.sortino.toFixed(2) : '—'}`],
-        ['Max Drawdown / Calmar', (m) => `${m.maxDrawdownPct != null ? m.maxDrawdownPct.toFixed(1) + '%' : '—'} / ${m.calmar != null ? m.calmar.toFixed(2) : '—'}`],
+        ['Max Drawdown (Daily) / Calmar', (m) => `${m.maxDrawdownPct != null ? m.maxDrawdownPct.toFixed(1) + '%' : '—'} / ${m.calmar != null ? m.calmar.toFixed(2) : '—'}`],
         ['Period Hit Rate', (m) => (m.hitRatePct != null ? `${m.hitRatePct.toFixed(1)}%` : '—')],
-        ['Avg Turnover / Total Cost Drag', (m) => `${m.avgTurnoverPct != null ? m.avgTurnoverPct.toFixed(1) + '%' : '—'} / -${m.totalCostDragPct != null ? m.totalCostDragPct.toFixed(2) + '%' : '—'}`]
+        ['Avg Turnover (incl. Cash) / Cost', (m) => `${m.avgTurnoverPct != null ? m.avgTurnoverPct.toFixed(1) + '%' : '—'} / -${m.totalCostDragPct != null ? m.totalCostDragPct.toFixed(2) + '%' : '—'}`],
+        ['Incomplete Periods', (m) => (m.incompletePeriods > 0 ? `${m.incompletePeriods} flagged` : '0')]
       ];
       for (const [label, fn] of rowsDef) {
         const tr = mtb.insertRow();
@@ -329,15 +359,28 @@
 
       // Expandable Rebalance Audit Log
       const logDet = el('details', 'vc-chart-table-wrap');
-      logDet.append(el('summary', '', `Inspect Rebalance Audit Log (${bt.rebalances.length} intervals · universe ${bt.universeCount})`));
+      logDet.append(
+        el(
+          'summary',
+          '',
+          `Inspect Rebalance Audit Log (${bt.rebalances.length} intervals · universe ${bt.universeCount} · basis: ${bt.comparisonBasis})`
+        )
+      );
       const lTbl = el('table', 'vc-mini-table');
-      lTbl.innerHTML = '<thead><tr><th>Interval</th><th>Holdings</th><th>Gross</th><th>Cost</th><th>Net</th><th>Turnover</th><th>Bench</th></tr></thead>';
+      lTbl.innerHTML =
+        '<thead><tr><th>Signal → Exec → End</th><th>Holdings &amp; Cash</th><th>Gross</th><th>Cost</th><th>Net</th><th>Turnover</th><th>Bench</th></tr></thead>';
       const ltb = lTbl.createTBody();
       for (const rb of bt.rebalances.slice().reverse().slice(0, 24)) {
         const tr = ltb.insertRow();
+        const holdTxt = rb.holdings.length
+          ? rb.holdings.join(', ') + (rb.cashWeight > 0.005 ? ` + ${(rb.cashWeight * 100).toFixed(0)}% Cash` : '')
+          : '100% Cash';
+        const flags = [];
+        if (rb.isPartialPeriod) flags.push(`${rb.holdingSessions}d partial`);
+        if (rb.incomplete) flags.push('incomplete');
         tr.append(
-          el('td', '', `${rb.startDate} → ${rb.endDate}`),
-          el('td', '', rb.holdings.length ? rb.holdings.join(', ') : 'Cash (0 eligible)'),
+          el('td', '', `${rb.signalDate} → ${rb.execDate} → ${rb.endDate}${flags.length ? ` (${flags.join(', ')})` : ''}`),
+          el('td', '', holdTxt),
           el('td', '', fmtSigned(rb.grossReturnFrac * 100, '%', 2)),
           el('td', 'vc-muted', `-${(rb.costDragFrac * 100).toFixed(2)}%`),
           el('td', rb.netReturnFrac >= 0 ? 'vc-num-good' : 'vc-num-bad', fmtSigned(rb.netReturnFrac * 100, '%', 2)),
@@ -625,78 +668,277 @@
   }
 
   // -------------------------------------------------------------------------
-  // Embedded Panel for Electricity Thesis View (Priority 5: Macro Scenarios!)
+  // Embedded Panel for Electricity Thesis View (Priority 2: 7-Stage Company Transmission!)
+  // Electricity demand -> industry demand -> market share -> revenue
+  // -> operating margin -> earnings -> valuation (with editable assumptions & uncertainty bands)
   // -------------------------------------------------------------------------
   function renderElectricityMacroPanel(container, rows, profiles, thesisSeries, openCompanyDetail, weightsMap) {
     const Q = window.VidenQuant;
     if (!Q || typeof Q.evaluateElectricityMacroScenarios !== 'function') return;
-    const macro = Q.evaluateElectricityMacroScenarios(rows, profiles, thesisSeries, { weightsMap });
 
     const card = el('div', 'vc-detail-card');
     card.style.marginTop = '14px';
-    card.append(
-      el('div', 'vc-eyebrow', 'Watchlist Macro Stress Test · Tied to EIA 2030 TWh Trajectories'),
-      el('h3', '', `Electricity Value-Chain Exposure & Macro Scenarios (${macro.directThesisWeightPct}% Direct Thesis Weight)`),
-      el('p', 'vc-muted', macro.disclaimer)
-    );
+    const headerBox = el('div');
+    const ctrlBar = el('div', 'vc-quant-controls');
+    const bodyBox = el('div');
 
-    if (!macro.totalHoldings) {
-      card.append(el('p', 'vc-muted', 'Load a watchlist to map company exposure across U.S. electricity macro regimes.'));
-      container.append(card);
-      return;
+    function addNumControl(label, key, min, max, step, suffix = '') {
+      const wrap = el('label', 'vc-field', label);
+      const inp = el('input', 'vc-input');
+      inp.type = 'number';
+      inp.min = String(min);
+      inp.max = String(max);
+      inp.step = String(step);
+      inp.value = String(ui.elecAssumptions[key]);
+      inp.style.cssText = 'min-height:32px;padding:4px 7px;width:78px';
+      inp.oninput = () => {
+        const num = Number(inp.value);
+        if (Number.isFinite(num)) {
+          ui.elecAssumptions[key] = Math.max(min, Math.min(max, num));
+          redraw();
+        }
+      };
+      wrap.append(inp);
+      if (suffix) wrap.append(el('span', 'vc-muted', suffix));
+      ctrlBar.append(wrap);
+      return inp;
     }
 
-    const grid = el('div', 'vc-detail-grid');
-
-    // Left: Value-Chain Buckets
-    const bCard = el('div', 'vc-detail-card');
-    bCard.append(el('h3', '', `Value-Chain Allocation (${macro.mode === 'custom' ? 'Custom Wts' : 'Equal Wt'})`));
-    const bList = el('div', 'vc-xray-list');
-    for (const bk of macro.buckets) {
-      const row = el('div', 'vc-xray-row');
-      const rTop = el('div', 'vc-between');
-      rTop.style.fontSize = '12.5px';
-      rTop.append(el('span', 'vc-xray-lbl', bk.label), el('strong', '', `${bk.weightPct}% (${bk.count})`));
-      const track = el('div', 'vc-meter-bar');
-      const fill = el('div', 'vc-meter-fill vc-xray-fill-teal');
-      fill.style.width = `${Math.min(100, bk.weightPct)}%`;
-      track.append(fill);
-      const chips = el('div', 'vc-xray-chips');
-      for (const sym of bk.symbols.slice(0, 8)) {
-        const ch = el('button', 'vc-xray-chip', sym);
-        ch.type = 'button';
-        ch.onclick = () => openCompanyDetail(sym, 'business');
-        chips.append(ch);
-      }
-      if (bk.symbols.length > 8) chips.append(el('span', 'vc-muted', `+${bk.symbols.length - 8} more`));
-      row.append(rTop, track, chips);
-      bList.append(row);
+    const regWrap = el('label', 'vc-field', 'Inspect Regime');
+    const regSel = el('select', 'vc-select');
+    regSel.style.cssText = 'min-height:32px;padding:4px 8px;font-size:12.5px';
+    for (const r of Q.ELECTRICITY_MACRO_REGIMES || []) {
+      regSel.append(new Option(r.label, r.id, false, r.id === ui.elecRegimeId));
     }
-    bCard.append(bList);
+    regSel.onchange = () => {
+      ui.elecRegimeId = regSel.value;
+      redraw();
+    };
+    regWrap.append(regSel);
+    ctrlBar.append(regWrap);
 
-    // Right: 5 EIA Macro Regimes (including Phantom Load downside challenge!)
-    const rCard = el('div', 'vc-detail-card');
-    rCard.append(el('h3', '', '2030 Electricity Regime Sensitivity Matrix'));
-    const tbl = el('table', 'vc-mini-table');
-    tbl.innerHTML = '<thead><tr><th>EIA Macro Regime</th><th>2030 TWh</th><th>Wtd Tilt (Modeled)</th></tr></thead>';
-    const tb = tbl.createTBody();
-    for (const reg of macro.regimes) {
-      const tr = tb.insertRow();
-      const tdLbl = tr.insertCell();
-      tdLbl.style.whiteSpace = 'normal';
-      tdLbl.append(el('strong', '', reg.label), el('div', 'vc-muted', reg.narrative));
-      tr.append(
-        el('td', '', `${reg.target2030TWh.toLocaleString()} (${reg.multipleVs2024}x)`),
-        el('td', reg.portfolioSensitivityPct < 0 ? 'vc-num-bad' : reg.portfolioSensitivityPct >= 15 ? 'vc-num-good' : '', fmtSigned(reg.portfolioSensitivityPct))
+    const inpHoriz = addNumControl('Horizon (Yrs)', 'horizonYears', 2, 10, 1);
+    const inpElast = addNumControl('Elasticity ×', 'elasticityScale', 0.25, 2.0, 0.25);
+    const inpShare = addNumControl('Share Shift %/y', 'marketShareShiftPctPerYr', -5, 5, 0.5);
+    const inpOpLev = addNumControl('Op Leverage ×', 'operatingLeverageScale', 0, 2.0, 0.25);
+    const inpMult = addNumControl('Exit P/E Sens ×', 'multipleSensitivityScale', 0, 2.0, 0.25);
+    const inpUnc = addNumControl('Uncertainty ×', 'uncertaintyScale', 0.5, 2.0, 0.25);
+
+    const bReset = el('button', 'vc-btn vc-btn-sm', 'Reset Model');
+    bReset.type = 'button';
+    bReset.onclick = () => {
+      ui.elecAssumptions = {
+        horizonYears: 4,
+        elasticityScale: 1.0,
+        marketShareShiftPctPerYr: 0.0,
+        operatingLeverageScale: 1.0,
+        multipleSensitivityScale: 1.0,
+        uncertaintyScale: 1.0
+      };
+      inpHoriz.value = '4';
+      inpElast.value = '1';
+      inpShare.value = '0';
+      inpOpLev.value = '1';
+      inpMult.value = '1';
+      inpUnc.value = '1';
+      redraw();
+    };
+    ctrlBar.append(bReset);
+
+    function redraw() {
+      headerBox.replaceChildren();
+      bodyBox.replaceChildren();
+      const macro = Q.evaluateElectricityMacroScenarios(rows, profiles, thesisSeries, {
+        weightsMap,
+        assumptions: ui.elecAssumptions
+      });
+
+      headerBox.append(
+        el('div', 'vc-eyebrow', '7-Stage Company-Level Financial Transmission · EIA 2030 TWh Trajectories'),
+        el('h3', '', `Electricity Demand → Revenue → Margin → Earnings → Valuation (${macro.directThesisWeightPct}% Direct Weight)`),
+        el('p', 'vc-muted', macro.disclaimer)
       );
-    }
-    const scroll = el('div', 'vc-table-scroll');
-    scroll.append(tbl);
-    rCard.append(scroll);
 
-    grid.append(bCard, rCard);
-    card.append(grid);
+      if (!macro.totalHoldings) {
+        bodyBox.append(el('p', 'vc-muted', 'Load a watchlist to run the company-level electricity financial transmission model.'));
+        return;
+      }
+
+      const grid = el('div', 'vc-detail-grid');
+
+      // Left: Value-Chain Buckets + Explicit Structural Priors
+      const bCard = el('div', 'vc-detail-card');
+      bCard.append(el('h3', '', `Value-Chain Buckets & Priors (${macro.mode === 'custom' ? 'Custom Wts' : 'Equal Wt'})`));
+      const bList = el('div', 'vc-xray-list');
+      for (const bk of macro.buckets) {
+        const row = el('div', 'vc-xray-row');
+        const rTop = el('div', 'vc-between');
+        rTop.style.fontSize = '12.5px';
+        rTop.append(el('span', 'vc-xray-lbl', bk.label), el('strong', '', `${bk.weightPct}% (${bk.count})`));
+        const priorTxt = bk.prior
+          ? `Prior: ${bk.prior.electricityRevExposurePct}% elec exp · elast ${bk.prior.demandElasticity}x · opLev ${bk.prior.operatingLeverage}x`
+          : '';
+        const track = el('div', 'vc-meter-bar');
+        const fill = el('div', 'vc-meter-fill vc-xray-fill-teal');
+        fill.style.width = `${Math.min(100, bk.weightPct)}%`;
+        track.append(fill);
+        const chips = el('div', 'vc-xray-chips');
+        for (const sym of bk.symbols.slice(0, 8)) {
+          const ch = el('button', 'vc-xray-chip', sym);
+          ch.type = 'button';
+          ch.onclick = () => openCompanyDetail(sym, 'business');
+          chips.append(ch);
+        }
+        if (bk.symbols.length > 8) chips.append(el('span', 'vc-muted', `+${bk.symbols.length - 8} more`));
+        row.append(rTop, el('div', 'vc-muted', priorTxt), track, chips);
+        bList.append(row);
+      }
+      bCard.append(bList);
+
+      // Right: 5 EIA Macro Regimes Rollup with Low / Base / High Uncertainty Ranges
+      const rCard = el('div', 'vc-detail-card');
+      rCard.append(
+        el('h3', '', `${ui.elecAssumptions.horizonYears}Y Portfolio Rollup Across EIA Regimes (Click to Inspect)`),
+        el('p', 'vc-muted', 'Bottom-up weighted rollup across modeled companies (loss-making / missing-P/E firms withheld).')
+      );
+      const tbl = el('table', 'vc-mini-table');
+      tbl.innerHTML =
+        '<thead><tr><th>EIA Macro Regime</th><th>2030 TWh</th><th>Rev CAGR (Range)</th><th>Val Change (Low / Base / High)</th><th>vs EIA Base</th></tr></thead>';
+      const tb = tbl.createTBody();
+      for (const reg of macro.regimes) {
+        const tr = tb.insertRow();
+        tr.style.cursor = 'pointer';
+        if (reg.id === ui.elecRegimeId) tr.style.background = 'rgba(15, 118, 110, 0.08)';
+        tr.onclick = () => {
+          ui.elecRegimeId = reg.id;
+          regSel.value = reg.id;
+          redraw();
+        };
+        const tdLbl = tr.insertCell();
+        tdLbl.style.whiteSpace = 'normal';
+        tdLbl.append(
+          el('strong', '', reg.label),
+          el('div', 'vc-muted', `${reg.narrative} · Modeled ${reg.modeledCount}/${reg.totalHoldings} (${reg.modeledWeightPct}% wt)`)
+        );
+        const revTxt = reg.portfolioRevenueCagr
+          ? `${fmtSigned(reg.portfolioRevenueCagr.base, '%', 1)} (${reg.portfolioRevenueCagr.low.toFixed(1)} to ${reg.portfolioRevenueCagr.high.toFixed(1)}%)`
+          : '—';
+        const valTxt = reg.portfolioValuationChangePct
+          ? `${fmtSigned(reg.portfolioValuationChangePct.low, '%', 0)} / ${fmtSigned(reg.portfolioValuationChangePct.base, '%', 0)} / ${fmtSigned(reg.portfolioValuationChangePct.high, '%', 0)}`
+          : 'Withheld';
+        tr.append(
+          el('td', '', `${reg.target2030TWh.toLocaleString()} (${reg.multipleVs2024}x)`),
+          el('td', '', revTxt),
+          el('td', '', valTxt),
+          el(
+            'td',
+            reg.valuationDeltaVsBaselinePct < 0
+              ? 'vc-num-bad'
+              : reg.valuationDeltaVsBaselinePct >= 15
+                ? 'vc-num-good'
+                : '',
+            fmtSigned(reg.valuationDeltaVsBaselinePct)
+          )
+        );
+      }
+      const scroll = el('div', 'vc-table-scroll');
+      scroll.append(tbl);
+      rCard.append(scroll);
+
+      grid.append(bCard, rCard);
+      bodyBox.append(grid);
+
+      // Full-Width 7-Stage Company-Level Financial Transmission Table for Selected Regime
+      const activeReg = macro.regimes.find((r) => r.id === ui.elecRegimeId) || macro.regimes[2] || macro.regimes[0];
+      if (activeReg) {
+        const compCard = el('div', 'vc-detail-card');
+        compCard.style.marginTop = '12px';
+        compCard.append(
+          el(
+            'div',
+            'vc-eyebrow',
+            `Selected Regime: ${activeReg.label} · Modeled ${activeReg.modeledCount}/${activeReg.totalHoldings} Companies (${activeReg.modeledWeightPct}% wt)`
+          ),
+          el('h3', '', `Company-Level 7-Stage Financial Transmission (${ui.elecAssumptions.horizonYears}Y Horizon · Low / Base / High)`),
+          el(
+            'p',
+            'vc-muted',
+            'Chain: 1) EIA Demand Δ → 2) Industry Demand → 3) Elec Exposure & Share Shift → 4) Revenue CAGR → 5) Op Margin → 6) Earnings CAGR → 7) Exit P/E & Implied Valuation Range.'
+          )
+        );
+
+        const cTbl = el('table', 'vc-mini-table');
+        cTbl.innerHTML =
+          '<thead><tr><th>Symbol</th><th>Elec Exp · Elast</th><th>2. Ind CAGR</th><th>4. Rev CAGR (L–H)</th><th>5. Op Margin</th><th>6. Earn CAGR (L–H)</th><th>7. Exit P/E</th><th>7. Implied Value Δ (L / B / H)</th></tr></thead>';
+        const ctb = cTbl.createTBody();
+
+        const sortedModels = activeReg.companyModels.slice().sort((a, b) => {
+          const av = a.valuationModeled ? a.stages.valuation.changeBase : -1e9;
+          const bv = b.valuationModeled ? b.stages.valuation.changeBase : -1e9;
+          return bv - av || a.symbol.localeCompare(b.symbol);
+        });
+
+        for (const cm of sortedModels) {
+          const tr = ctb.insertRow();
+          const tdSym = tr.insertCell();
+          const btn = el('button', 'vc-sym-btn', cm.symbol);
+          btn.type = 'button';
+          btn.onclick = () => openCompanyDetail(cm.symbol, 'business');
+          tdSym.append(btn);
+          const s = cm.stages;
+          const a = cm.assumptionsUsed;
+
+          const expTxt = `${a.electricityRevExposurePct}% · ${a.demandElasticity}x`;
+          const indTxt = `${s.industryDemand.base.toFixed(1)}% (${s.industryDemand.low.toFixed(1)}–${s.industryDemand.high.toFixed(1)}%)`;
+          const revTxt = `${s.revenue.cagrBase.toFixed(1)}% (${s.revenue.cagrLow.toFixed(1)}–${s.revenue.cagrHigh.toFixed(1)}%)`;
+          const marTxt =
+            s.operatingMargin.basePct != null
+              ? s.operatingMargin.base != null
+                ? `${s.operatingMargin.basePct.toFixed(1)}% → ${s.operatingMargin.base.toFixed(1)}%`
+                : `${s.operatingMargin.basePct.toFixed(1)}% (neg)`
+              : '—';
+          const earnTxt = s.earnings.modeled
+            ? `${s.earnings.cagrBase.toFixed(1)}% (${s.earnings.cagrLow.toFixed(1)}–${s.earnings.cagrHigh.toFixed(1)}%)`
+            : 'Withheld';
+          const peTxt = s.valuation.modeled
+            ? `${s.valuation.basePe.toFixed(1)}x → ${s.valuation.exitPeBase.toFixed(1)}x`
+            : s.valuation.basePe != null
+              ? `${s.valuation.basePe.toFixed(1)}x`
+              : '—';
+          const valTxt = s.valuation.modeled
+            ? `${fmtSigned(s.valuation.changeLow, '%', 0)} / ${fmtSigned(s.valuation.changeBase, '%', 0)} / ${fmtSigned(s.valuation.changeHigh, '%', 0)}`
+            : cm.exclusionReason || 'Withheld';
+
+          tr.append(
+            el('td', 'vc-muted', expTxt),
+            el('td', '', indTxt),
+            el('td', '', revTxt),
+            el('td', '', marTxt),
+            el('td', s.earnings.modeled ? '' : 'vc-muted', earnTxt),
+            el('td', 'vc-muted', peTxt),
+            el(
+              'td',
+              !s.valuation.modeled
+                ? 'vc-num-warn'
+                : s.valuation.changeBase < 0
+                  ? 'vc-num-bad'
+                  : s.valuation.changeBase >= 25
+                    ? 'vc-num-good'
+                    : '',
+              valTxt
+            )
+          );
+        }
+        const cScroll = el('div', 'vc-table-scroll');
+        cScroll.append(cTbl);
+        compCard.append(cScroll);
+        bodyBox.append(compCard);
+      }
+    }
+
+    card.append(headerBox, ctrlBar, bodyBox);
     container.append(card);
+    redraw();
   }
 
   window.VidenQuantUI = {
