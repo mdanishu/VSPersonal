@@ -100,11 +100,12 @@
     Visuals: [],
     'Electricity Thesis': [],
     'X-Ray': [],
-    'Quant Lab': []
+    'Quant Lab': [],
+    Biopharma: []
   };
 
   // Top-level focused views vs. 1-click depth inside "More ▾"
-  const PRIMARY_VIEWS = ['Overview', 'Businesses', 'Earnings', 'Entry Levels', 'Valuation'];
+  const PRIMARY_VIEWS = ['Overview', 'Businesses', 'Biopharma', 'Earnings', 'Entry Levels', 'Valuation'];
   const SECONDARY_VIEW_GROUPS = [
     { group: 'Deep Fundamentals', views: ['Financial Health', 'Technicals', 'Research'] },
     { group: 'Analysis & Thesis', views: ['Compare', 'Peer Lab', 'Visuals', 'Electricity Thesis'] },
@@ -749,8 +750,8 @@
       });
     }
 
-    // Hide stock filter/screen strip on non-list macro/compare views for zero visual clutter
-    const hideControls = activeView === 'Electricity Thesis' || activeView === 'Compare';
+    // Hide stock filter/screen strip on non-list macro/compare/biopharma views for zero visual clutter
+    const hideControls = activeView === 'Electricity Thesis' || activeView === 'Compare' || activeView === 'Biopharma';
     const cRow = $('controlsRow');
     if (cRow) cRow.style.display = hideControls ? 'none' : '';
 
@@ -840,6 +841,23 @@
 
     if (activeView === 'Electricity Thesis') {
       renderElectricityThesisView(box, allRows);
+      return;
+    }
+
+    if (activeView === 'Biopharma') {
+      if (window.VidenBiopharmaUI && typeof window.VidenBiopharmaUI.render === 'function') {
+        window.VidenBiopharmaUI.render(box, {
+          isOffline: Boolean(state.settings.offlineMode),
+          onOpenWatchlist: (listName) => {
+            const idx = state.lists.findIndex((l) => String(l.name).toLowerCase() === String(listName).toLowerCase());
+            if (idx >= 0) {
+              state.activeListIndex = idx;
+              activeView = 'Overview';
+              persist(`Switched to ${state.lists[idx].name} watchlist.`);
+            }
+          }
+        });
+      }
       return;
     }
 
@@ -4976,7 +4994,7 @@
 
   async function loadBusinessProfiles() {
     try {
-      const res = await fetch('/capital/business-profiles.json?v=20261227b', { cache: 'no-cache' });
+      const res = await fetch('/capital/business-profiles.json?v=20261228a', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !payload.profiles || typeof payload.profiles !== 'object') return false;
@@ -5047,15 +5065,18 @@
   async function loadPublishedResearch(forceReload) {
     try {
       const curEmpty = !(currentList() && currentList().symbols && currentList().symbols.length > 0);
-      if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist (57 stocks)...');
-      const res = await fetch('/capital/research-data.json?v=20261227b', { cache: 'no-cache' });
+      if (forceReload || curEmpty) setStatus('Loading Viden Capital research watchlist...');
+      const res = await fetch('/capital/research-data.json?v=20261228a', { cache: 'no-cache' });
       if (!res.ok) return false;
       const payload = await res.json();
       if (!payload || !Array.isArray(payload.records) || !payload.records.length) return false;
 
-      const researchVersion = `${payload.marketDate || 'loaded'}::${payload.top20EnrichedAt || 'v1'}`;
+      const researchVersion = `${payload.marketDate || 'loaded'}::${payload.top20EnrichedAt || 'v1'}::n${payload.records.length}`;
       const hasResearchList = state.lists.some((l) => l.name === 'Research Watchlist' && l.symbols.length > 0);
-      if (!forceReload && state.builtInResearchDate === researchVersion && hasResearchList) {
+      const hasBiopharmaList = state.lists.some(
+        (l) => l.name === 'Biopharma' && l.symbols.includes('REGN') && l.symbols.includes('LLY')
+      );
+      if (!forceReload && state.builtInResearchDate === researchVersion && hasResearchList && hasBiopharmaList) {
         return false;
       }
 
@@ -5072,15 +5093,20 @@
         state.activeListIndex = resIdx;
       }
 
-      // Persist full 260-day OHLCV series for all records into IndexedDB for charts & correlation matrix
+      // Persist full OHLCV + adjSeries for all records into IndexedDB for charts, Peer Lab & Quant Lab
       for (const rec of payload.records) {
         if (rec && rec.symbol && Array.isArray(rec.ohlcv) && rec.ohlcv.length) {
-          S.saveHistoryEntry(rec.symbol, { ohlcv: rec.ohlcv, priceBasis: rec.priceBasis || 'split-adjusted-close' });
+          S.saveHistoryEntry(rec.symbol, {
+            ohlcv: rec.ohlcv,
+            adjSeries: Array.isArray(rec.adjSeries) ? rec.adjSeries : [],
+            priceBasis: rec.priceBasis || 'split-adjusted-close',
+            adjustedBasis: rec.adjustedBasis || null
+          });
         }
       }
 
       persist(
-        `Loaded Viden Capital research watchlist (${payload.records.length} stocks · Top 20 deep dives included).`
+        `Loaded Viden Capital watchlists (${payload.records.length} stocks · Research, Top Priorities & Biopharma).`
       );
       return true;
     } catch {
