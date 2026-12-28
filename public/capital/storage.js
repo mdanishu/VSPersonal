@@ -235,6 +235,9 @@
         if (rec && Array.isArray(rec.series) && rec.series.length > 90) {
           rec.series = rec.series.slice(-90);
         }
+        if (rec && Array.isArray(rec.adjSeries) && rec.adjSeries.length > 90) {
+          rec.adjSeries = rec.adjSeries.slice(-90);
+        }
       }
       store.setItem(V2_KEY, JSON.stringify(compact));
       return { ok: true };
@@ -1109,8 +1112,11 @@ ${detailsHtml}
         asOf: '2026-12-21',
         priceSource: 'Synthetic Demo Fixture',
         source: 'Synthetic Demo Fixture',
+        priceBasis: 'adjusted-synthetic',
+        adjustedBasis: 'adjusted-synthetic',
         series: closes.slice(-90),
-        ohlcv
+        ohlcv,
+        adjSeries: ohlcv.map((b) => [b[0], b[4]])
       };
     };
 

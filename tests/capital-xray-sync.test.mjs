@@ -28,8 +28,8 @@ test('computeWatchlistExposureXray computes equal & custom weights, hidden macro
 
   const equal = M.computeWatchlistExposureXray(rows, profilesPayload.profiles, {});
   assert.equal(equal.mode, 'equal');
-  assert.equal(equal.count, 57);
-  assert.equal(equal.effectiveN, 57);
+  assert.equal(equal.count, 59);
+  assert.equal(equal.effectiveN, 59);
   assert.ok(equal.macroFactorBreakdown.length >= 6);
   assert.ok(equal.themeBreakdown.length >= 6);
   assert.ok(equal.currencyBreakdown.some((c) => c.label === 'USD') && equal.currencyBreakdown.some((c) => c.label === 'EUR'));

@@ -15,7 +15,7 @@ const profilesPayload = JSON.parse(fs.readFileSync(profilesPath, 'utf8'));
 const researchPayload = JSON.parse(fs.readFileSync(researchPath, 'utf8'));
 const demoPayload = storage.buildSyntheticDemoPayload();
 
-test('business-profiles.json covers all 57 watchlist businesses and 6 synthetic demo fixtures', () => {
+test('business-profiles.json covers all 59 watchlist businesses (57 + REGN/LLY) and 6 synthetic demo fixtures', () => {
   assert.equal(profilesPayload.version, 1);
   assert.ok(profilesPayload.profiles && typeof profilesPayload.profiles === 'object');
 
@@ -27,7 +27,8 @@ test('business-profiles.json covers all 57 watchlist businesses and 6 synthetic 
   const watchlistSymbols = researchPayload.records.map((r) => normKey(r.symbol));
   const demoSymbols = demoPayload.records.map((r) => normKey(r.symbol));
 
-  assert.equal(watchlistSymbols.length, 57);
+  assert.equal(watchlistSymbols.length, 59);
+  assert.ok(watchlistSymbols.includes('REGN') && watchlistSymbols.includes('LLY'));
   assert.equal(demoSymbols.length, 6);
 
   for (const sym of [...watchlistSymbols, ...demoSymbols]) {

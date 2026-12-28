@@ -2140,6 +2140,40 @@ dialog::backdrop {
   color: var(--vc-ink);
 }
 
+/* Quant Lab Controls, Warnings & Deterministic Markdown Research Brief */
+.vc-quant-subtabs {
+  margin-bottom: 10px;
+}
+.vc-quant-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin: 10px 0 12px;
+}
+.vc-quant-warn-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.vc-quant-warn-list li {
+  margin-bottom: 4px;
+}
+.vc-brief-pre {
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  border-radius: 8px;
+  padding: 11px 12px;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--vc-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 440px;
+  overflow-y: auto;
+  margin: 8px 0 0;
+}
+
 /* Responsive Breakpoints */
 @media (min-width: 721px) {
   #mobileModeToggle,
@@ -2319,3 +2353,117 @@ dialog::backdrop {
     margin: 0;
   }
 }
+
+/* =========================================================================
+   Biopharma Research Module (REGN vs LLY · Mobile-First + Dark/Light Theme)
+   ========================================================================= */
+.vc-bio-qa-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.vc-bio-qa-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+}
+.vc-bio-qa-q {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--vc-accent);
+  margin-bottom: 4px;
+}
+.vc-bio-qa-a {
+  font-size: 12.8px;
+  line-height: 1.45;
+  color: var(--vc-ink);
+}
+.vc-bio-ind-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.vc-bio-ind-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--vc-surface);
+  border: 1px solid var(--vc-border);
+  border-left: 4px solid var(--vc-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vc-bio-status-on-track {
+  border-left-color: #15803d;
+}
+.vc-bio-status-watch {
+  border-left-color: #b45309;
+}
+.vc-bio-status-off-track {
+  border-left-color: #b91c1c;
+}
+.vc-bio-milestone-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.vc-bio-milestone-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.vc-bio-milestone-card.active {
+  border-color: var(--vc-accent);
+  box-shadow: 0 0 0 2px rgba(27, 54, 93, 0.16);
+}
+.vc-bio-chart-wrap {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--vc-surface-alt);
+  border: 1px solid var(--vc-border);
+}
+.vc-bio-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  max-height: 260px;
+}
+.vc-bio-heatmap td {
+  font-size: 11.5px;
+  text-align: center;
+  white-space: nowrap;
+}
+.vc-bio-heatmap .vc-hm-easy {
+  background: rgba(21, 128, 61, 0.12);
+}
+.vc-bio-heatmap .vc-hm-mid {
+  background: rgba(180, 83, 9, 0.12);
+}
+.vc-bio-heatmap .vc-hm-hard {
+  background: rgba(185, 28, 28, 0.11);
+}
+.vc-bio-heatmap .vc-hm-selected {
+  outline: 2px solid var(--vc-accent);
+  font-weight: 700;
+}
+
+@media (max-width: 900px) {
+  .vc-bio-ind-grid,
+  .vc-bio-milestone-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .vc-bio-qa-grid,
+  .vc-bio-ind-grid,
+  .vc-bio-milestone-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
