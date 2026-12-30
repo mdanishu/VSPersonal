@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Viden Health · Exercise library</title>
+  <link rel="stylesheet" href="/health/style.css">
+  <script type="module" src="/health/app.js"></script>
+</head>
+<body>
+  <header><div><strong>Viden</strong> Health</div></header>
+  <main>
+    <h1>Exercise library</h1>
+    <nav aria-label="Exercise collection">
+      <button id="favorites" aria-pressed="true">Favorites</button>
+      <button id="all" aria-pressed="false">All exercises</button>
+    </nav>
+    <section id="filters" hidden>
+      <input id="search" type="search" placeholder="Search exercises or equipment" aria-label="Search exercises or equipment">
+      <select id="muscle" aria-label="Filter by muscle"><option value="">All muscles</option></select>
+    </section>
+    <p id="status" role="status">Loading exercises…</p>
+    <div id="cards"></div>
+    <button id="more" hidden>Show more</button>
+    <footer>Favorites and edits stay in this browser. The 3D viewer connects to GitHub Pages when opened.
+      <a href="https://github.com/cihataykas/talktofit-3d-exercises">Exercise source</a> · <a href="/health/licenses.txt">Licenses</a>
+    </footer>
+  </main>
+  <template id="card">
+    <article>
+      <div class="row"><small></small><button class="star"></button></div>
+      <h2></h2>
+      <p></p>
+      <div class="row"><button class="play">▶ &nbsp; View in 3D</button><button class="edit">Edit cue</button></div>
+    </article>
+  </template>
+  <dialog id="editor" aria-labelledby="title">
+    <form>
+      <h2 id="title"></h2>
+      <label>Form cue<textarea maxlength="500" rows="4"></textarea></label>
+      <div class="row"><button type="button" id="cancel">Cancel</button><button class="play">Save cue</button></div>
+    </form>
+  </dialog>
+  <dialog id="viewer" aria-label="3D exercise viewer">
+    <div class="row"><a id="external" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a><button id="close">Close ✕</button></div>
+    <p id="cue"></p>
+    <iframe title="Interactive exercise demonstration" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>
+  </dialog>
+</body>
+</html>
